@@ -16,8 +16,8 @@
 #include <GLFW/glfw3.h>
 #include <mujoco/mujoco.h>
 
-#define DEFAULT_MODEL MODEL_DIR "/test/falling_box.xml"
-#define TRACKED_BODY  "box"
+#define DEFAULT_MODEL MODEL_DIR "/hexapod/hexapod.xml"
+#define TRACKED_BODY  "torso"
 #define MAX_LAG_S     0.1   /* if simulation lags more than this, resync clock */
 
 /* MuJoCo state. File-scope because GLFW callbacks have no user argument. */
@@ -144,7 +144,7 @@ int main(int argc, char **argv)
         cam.type        = mjCAMERA_TRACKING;
         cam.trackbodyid = body_id;
     }
-    cam.distance  = 2.0;
+    cam.distance  = 1.0;
     cam.elevation = -20.0;
     cam.azimuth   = 135.0;
 
@@ -173,10 +173,13 @@ int main(int argc, char **argv)
         mjv_updateScene(m, d, &opt, NULL, &cam, mjCAT_ALL, &scn);
         mjr_render(viewport, &scn, &con);
 
+        /* Height of the tracked body: used to check the "stand" pose. */
+        double height = (body_id >= 0) ? d->xpos[3 * body_id + 2] : 0.0;
         char info[128];
-        snprintf(info, sizeof(info), "%.2f s\nR reset  Esc quit", d->time);
+        snprintf(info, sizeof(info), "%.2f s\n%.3f m\nR reset  Esc quit",
+                 d->time, height);
         mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport,
-                    "Sim time\nKeys", info, &con);
+                    "Sim time\nHeight\nKeys", info, &con);
 
         glfwSwapBuffers(window);
         glfwPollEvents();

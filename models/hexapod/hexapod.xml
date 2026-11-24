@@ -1,0 +1,234 @@
+<!--
+  Hexapod RTES - hexagonal-body hexapod, 6 legs x 3 joints = 18 hinge joints.
+
+  CONVENTIONS (the inverse kinematics in kinematics.c relies on these):
+  - Units: SI (m, kg, rad). compiler angle="radian" so that joint ranges,
+    keyframe and ctrl are all in the same unit used by the C code.
+  - Body frame: x forward, y left, z up. Origin at the hip plane.
+  - Leg i (i = 0..5) has its hip at radius 0.10 m, angle alpha_i = i * 60 deg
+    (leg 0 front, leg 3 rear, counter-clockwise seen from above).
+  - Leg frame: origin at the hip, x radial outward, z up (body frame rotated
+    by alpha_i about z). With all angles = 0 the leg is straight and horizontal.
+  - Joint signs:
+      coxa  (axis +z):  theta1 > 0 swings the leg counter-clockwise (seen from above)
+      femur (axis -y):  theta2 > 0 raises the femur
+      tibia (axis +y):  theta3 > 0 bends the knee downward; theta3 = 0 is the
+                        tibia aligned with the femur
+    so the tibia absolute pitch is (theta2 - theta3).
+  - Actuator / ctrl index: 3*i + j, with j = 0 coxa, 1 femur, 2 tibia.
+-->
+<mujoco model="hexapod">
+  <compiler angle="radian"/>
+  <option timestep="0.001" integrator="implicitfast"/>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" width="512" height="512"
+             rgb1="0.2 0.3 0.4" rgb2="0.3 0.4 0.5"/>
+    <material name="grid" texture="grid" texrepeat="10 10" reflectance="0.1"/>
+    <!-- Hexagonal plate: vertices at the 6 hips, 2 cm thick (convex hull). -->
+    <mesh name="hex_plate"
+          vertex=" 0.1   0        0.01   0.05  0.0866025 0.01  -0.05  0.0866025 0.01
+                  -0.1   0        0.01  -0.05 -0.0866025 0.01   0.05 -0.0866025 0.01
+                   0.1   0       -0.01   0.05  0.0866025 -0.01 -0.05  0.0866025 -0.01
+                  -0.1   0       -0.01  -0.05 -0.0866025 -0.01  0.05 -0.0866025 -0.01"/>
+  </asset>
+
+  <default>
+    <default class="hexapod">
+      <!-- damping: viscous friction of the servo gearbox; armature: reflected
+           rotor inertia. Both are physical and also stabilize the simulation. -->
+      <joint type="hinge" damping="0.1" armature="0.002"/>
+      <!-- Servo model: torque = kp * (ctrl - q), saturated by forcerange. -->
+      <position kp="20" forcerange="-1.5 1.5"/>
+      <default class="link">
+        <!-- Leg links are visual only: only feet and torso touch the ground. -->
+        <geom type="capsule" size="0.008" contype="0" conaffinity="0" rgba="0.8 0.8 0.85 1"/>
+      </default>
+      <default class="coxa">
+        <joint axis="0 0 1" range="-0.785 0.785"/>
+        <position ctrlrange="-0.785 0.785"/>
+      </default>
+      <default class="femur">
+        <joint axis="0 -1 0" range="-1.0 1.57"/>
+        <position ctrlrange="-1.0 1.57"/>
+      </default>
+      <default class="tibia">
+        <joint axis="0 1 0" range="0 2.6"/>
+        <position ctrlrange="0 2.6"/>
+      </default>
+      <default class="foot">
+        <geom type="sphere" size="0.01" mass="0.01" friction="1.0 0.005 0.0001" rgba="0.1 0.1 0.1 1"/>
+        <!-- touch sensor volume: slightly larger than the foot geom -->
+        <site type="sphere" size="0.012" rgba="0 0 0 0"/>
+      </default>
+    </default>
+  </default>
+
+  <worldbody>
+    <light pos="0 0 3" dir="0 0 -1" directional="true"/>
+    <geom name="floor" type="plane" size="10 10 0.1" material="grid"/>
+
+    <!-- Stand height: foot 0.10 m below the hip + foot radius 0.01 m. -->
+    <body name="torso" pos="0 0 0.11" childclass="hexapod">
+      <freejoint name="root"/>
+      <geom name="torso" type="mesh" mesh="hex_plate" mass="1.0" rgba="0.2 0.5 0.8 1"/>
+      <!-- red marker on the front (+x) to see the heading -->
+      <geom type="box" size="0.015 0.015 0.005" pos="0.07 0 0.012" contype="0" conaffinity="0"
+            mass="0" rgba="0.9 0.1 0.1 1"/>
+      <site name="imu" pos="0 0 0" size="0.005"/>
+
+      <!-- Leg 0: hip at 0 deg -->
+      <body name="leg0_coxa" pos="0.1 0 0" euler="0 0 0">
+        <joint name="leg0_coxa" class="coxa"/>
+        <geom class="link" fromto="0 0 0 0.05 0 0" mass="0.02"/>
+        <body name="leg0_femur" pos="0.05 0 0">
+          <joint name="leg0_femur" class="femur"/>
+          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03"/>
+          <body name="leg0_tibia" pos="0.08 0 0">
+            <joint name="leg0_tibia" class="tibia"/>
+            <geom class="link" fromto="0 0 0 0.12 0 0" mass="0.03"/>
+            <geom name="leg0_foot" class="foot" pos="0.12 0 0"/>
+            <site name="leg0_foot" class="foot" pos="0.12 0 0"/>
+          </body>
+        </body>
+      </body>
+      <!-- Leg 1: hip at 60 deg -->
+      <body name="leg1_coxa" pos="0.05 0.0866025 0" euler="0 0 1.0471976">
+        <joint name="leg1_coxa" class="coxa"/>
+        <geom class="link" fromto="0 0 0 0.05 0 0" mass="0.02"/>
+        <body name="leg1_femur" pos="0.05 0 0">
+          <joint name="leg1_femur" class="femur"/>
+          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03"/>
+          <body name="leg1_tibia" pos="0.08 0 0">
+            <joint name="leg1_tibia" class="tibia"/>
+            <geom class="link" fromto="0 0 0 0.12 0 0" mass="0.03"/>
+            <geom name="leg1_foot" class="foot" pos="0.12 0 0"/>
+            <site name="leg1_foot" class="foot" pos="0.12 0 0"/>
+          </body>
+        </body>
+      </body>
+      <!-- Leg 2: hip at 120 deg -->
+      <body name="leg2_coxa" pos="-0.05 0.0866025 0" euler="0 0 2.0943951">
+        <joint name="leg2_coxa" class="coxa"/>
+        <geom class="link" fromto="0 0 0 0.05 0 0" mass="0.02"/>
+        <body name="leg2_femur" pos="0.05 0 0">
+          <joint name="leg2_femur" class="femur"/>
+          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03"/>
+          <body name="leg2_tibia" pos="0.08 0 0">
+            <joint name="leg2_tibia" class="tibia"/>
+            <geom class="link" fromto="0 0 0 0.12 0 0" mass="0.03"/>
+            <geom name="leg2_foot" class="foot" pos="0.12 0 0"/>
+            <site name="leg2_foot" class="foot" pos="0.12 0 0"/>
+          </body>
+        </body>
+      </body>
+      <!-- Leg 3: hip at 180 deg -->
+      <body name="leg3_coxa" pos="-0.1 0 0" euler="0 0 3.1415927">
+        <joint name="leg3_coxa" class="coxa"/>
+        <geom class="link" fromto="0 0 0 0.05 0 0" mass="0.02"/>
+        <body name="leg3_femur" pos="0.05 0 0">
+          <joint name="leg3_femur" class="femur"/>
+          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03"/>
+          <body name="leg3_tibia" pos="0.08 0 0">
+            <joint name="leg3_tibia" class="tibia"/>
+            <geom class="link" fromto="0 0 0 0.12 0 0" mass="0.03"/>
+            <geom name="leg3_foot" class="foot" pos="0.12 0 0"/>
+            <site name="leg3_foot" class="foot" pos="0.12 0 0"/>
+          </body>
+        </body>
+      </body>
+      <!-- Leg 4: hip at 240 deg -->
+      <body name="leg4_coxa" pos="-0.05 -0.0866025 0" euler="0 0 4.1887902">
+        <joint name="leg4_coxa" class="coxa"/>
+        <geom class="link" fromto="0 0 0 0.05 0 0" mass="0.02"/>
+        <body name="leg4_femur" pos="0.05 0 0">
+          <joint name="leg4_femur" class="femur"/>
+          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03"/>
+          <body name="leg4_tibia" pos="0.08 0 0">
+            <joint name="leg4_tibia" class="tibia"/>
+            <geom class="link" fromto="0 0 0 0.12 0 0" mass="0.03"/>
+            <geom name="leg4_foot" class="foot" pos="0.12 0 0"/>
+            <site name="leg4_foot" class="foot" pos="0.12 0 0"/>
+          </body>
+        </body>
+      </body>
+      <!-- Leg 5: hip at 300 deg -->
+      <body name="leg5_coxa" pos="0.05 -0.0866025 0" euler="0 0 5.2359878">
+        <joint name="leg5_coxa" class="coxa"/>
+        <geom class="link" fromto="0 0 0 0.05 0 0" mass="0.02"/>
+        <body name="leg5_femur" pos="0.05 0 0">
+          <joint name="leg5_femur" class="femur"/>
+          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03"/>
+          <body name="leg5_tibia" pos="0.08 0 0">
+            <joint name="leg5_tibia" class="tibia"/>
+            <geom class="link" fromto="0 0 0 0.12 0 0" mass="0.03"/>
+            <geom name="leg5_foot" class="foot" pos="0.12 0 0"/>
+            <site name="leg5_foot" class="foot" pos="0.12 0 0"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <position name="leg0_coxa"  class="coxa"  joint="leg0_coxa"/>
+    <position name="leg0_femur" class="femur" joint="leg0_femur"/>
+    <position name="leg0_tibia" class="tibia" joint="leg0_tibia"/>
+    <position name="leg1_coxa"  class="coxa"  joint="leg1_coxa"/>
+    <position name="leg1_femur" class="femur" joint="leg1_femur"/>
+    <position name="leg1_tibia" class="tibia" joint="leg1_tibia"/>
+    <position name="leg2_coxa"  class="coxa"  joint="leg2_coxa"/>
+    <position name="leg2_femur" class="femur" joint="leg2_femur"/>
+    <position name="leg2_tibia" class="tibia" joint="leg2_tibia"/>
+    <position name="leg3_coxa"  class="coxa"  joint="leg3_coxa"/>
+    <position name="leg3_femur" class="femur" joint="leg3_femur"/>
+    <position name="leg3_tibia" class="tibia" joint="leg3_tibia"/>
+    <position name="leg4_coxa"  class="coxa"  joint="leg4_coxa"/>
+    <position name="leg4_femur" class="femur" joint="leg4_femur"/>
+    <position name="leg4_tibia" class="tibia" joint="leg4_tibia"/>
+    <position name="leg5_coxa"  class="coxa"  joint="leg5_coxa"/>
+    <position name="leg5_femur" class="femur" joint="leg5_femur"/>
+    <position name="leg5_tibia" class="tibia" joint="leg5_tibia"/>
+  </actuator>
+
+  <sensor>
+    <!-- IMU on the torso -->
+    <framequat name="imu_quat" objtype="site" objname="imu"/>
+    <gyro      name="imu_gyro" site="imu"/>
+    <!-- joint angles, same order as the actuators -->
+    <jointpos name="leg0_coxa_pos"  joint="leg0_coxa"/>
+    <jointpos name="leg0_femur_pos" joint="leg0_femur"/>
+    <jointpos name="leg0_tibia_pos" joint="leg0_tibia"/>
+    <jointpos name="leg1_coxa_pos"  joint="leg1_coxa"/>
+    <jointpos name="leg1_femur_pos" joint="leg1_femur"/>
+    <jointpos name="leg1_tibia_pos" joint="leg1_tibia"/>
+    <jointpos name="leg2_coxa_pos"  joint="leg2_coxa"/>
+    <jointpos name="leg2_femur_pos" joint="leg2_femur"/>
+    <jointpos name="leg2_tibia_pos" joint="leg2_tibia"/>
+    <jointpos name="leg3_coxa_pos"  joint="leg3_coxa"/>
+    <jointpos name="leg3_femur_pos" joint="leg3_femur"/>
+    <jointpos name="leg3_tibia_pos" joint="leg3_tibia"/>
+    <jointpos name="leg4_coxa_pos"  joint="leg4_coxa"/>
+    <jointpos name="leg4_femur_pos" joint="leg4_femur"/>
+    <jointpos name="leg4_tibia_pos" joint="leg4_tibia"/>
+    <jointpos name="leg5_coxa_pos"  joint="leg5_coxa"/>
+    <jointpos name="leg5_femur_pos" joint="leg5_femur"/>
+    <jointpos name="leg5_tibia_pos" joint="leg5_tibia"/>
+    <!-- foot contact (normal force inside the site volume) -->
+    <touch name="leg0_touch" site="leg0_foot"/>
+    <touch name="leg1_touch" site="leg1_foot"/>
+    <touch name="leg2_touch" site="leg2_foot"/>
+    <touch name="leg3_touch" site="leg3_foot"/>
+    <touch name="leg4_touch" site="leg4_foot"/>
+    <touch name="leg5_touch" site="leg5_foot"/>
+  </sensor>
+
+  <keyframe>
+    <!-- "stand": foot at (0.15, 0, -0.10) m in every leg frame.
+         IK gives theta1 = 0, theta2 = 0.2264 rad (13.0 deg), theta3 = 1.6125 rad (92.4 deg).
+         qpos = torso pos (3) + quat (4) + 18 joints; ctrl = 18 servo targets. -->
+    <key name="stand"
+         qpos="0 0 0.11 1 0 0 0  0 0.2264 1.6125 0 0.2264 1.6125 0 0.2264 1.6125 0 0.2264 1.6125 0 0.2264 1.6125 0 0.2264 1.6125"
+         ctrl="0 0.2264 1.6125 0 0.2264 1.6125 0 0.2264 1.6125 0 0.2264 1.6125 0 0.2264 1.6125 0 0.2264 1.6125"/>
+  </keyframe>
+</mujoco>
