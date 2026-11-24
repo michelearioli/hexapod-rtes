@@ -16,21 +16,42 @@
                         tibia aligned with the femur
     so the tibia absolute pitch is (theta2 - theta3).
   - Actuator / ctrl index: 3*i + j, with j = 0 coxa, 1 femur, 2 tibia.
+
+  VISUALS: geoms of class "deco" and "servo_*" are cosmetic only: no mass,
+  no collisions (geom group 2). Physics is defined by the other geoms.
 -->
 <mujoco model="hexapod">
   <compiler angle="radian"/>
   <option timestep="0.001" integrator="implicitfast"/>
 
+  <visual>
+    <headlight diffuse="0.5 0.5 0.5" ambient="0.3 0.3 0.3" specular="0.1 0.1 0.1"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <quality shadowsize="4096"/>
+  </visual>
+
   <asset>
-    <texture name="grid" type="2d" builtin="checker" width="512" height="512"
-             rgb1="0.2 0.3 0.4" rgb2="0.3 0.4 0.5"/>
-    <material name="grid" texture="grid" texrepeat="10 10" reflectance="0.1"/>
-    <!-- Hexagonal plate: vertices at the 6 hips, 2 cm thick (convex hull). -->
+    <texture name="sky" type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0"
+             width="512" height="3072"/>
+    <texture name="grid" type="2d" builtin="checker" mark="edge" width="300" height="300"
+             rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3" markrgb="0.8 0.8 0.8"/>
+    <material name="grid"   texture="grid" texuniform="true" texrepeat="5 5" reflectance="0.2"/>
+    <material name="carbon" rgba="0.12 0.12 0.14 1" specular="0.4" shininess="0.5"/>
+    <material name="orange" rgba="0.95 0.45 0.08 1" specular="0.5" shininess="0.6"/>
+    <material name="alu"    rgba="0.72 0.74 0.78 1" specular="0.8" shininess="0.8"/>
+    <material name="servo"  rgba="0.18 0.18 0.2 1"  specular="0.3" shininess="0.3"/>
+    <material name="rubber" rgba="0.05 0.05 0.05 1" specular="0.1" shininess="0.1"/>
+    <material name="lens"   rgba="0.1 0.6 1.0 1"    specular="1"   shininess="1" emission="0.6"/>
+
+    <!-- Hexagonal plate: vertices at the 6 hips, 2 cm thick (convex hull).
+         Used for collision and mass. -->
     <mesh name="hex_plate"
-          vertex=" 0.1   0        0.01   0.05  0.0866025 0.01  -0.05  0.0866025 0.01
-                  -0.1   0        0.01  -0.05 -0.0866025 0.01   0.05 -0.0866025 0.01
-                   0.1   0       -0.01   0.05  0.0866025 -0.01 -0.05  0.0866025 -0.01
-                  -0.1   0       -0.01  -0.05 -0.0866025 -0.01  0.05 -0.0866025 -0.01"/>
+          vertex="0.1 0 0.01  0.05 0.0866025 0.01  -0.05 0.0866025 0.01  -0.1 0 0.01  -0.05 -0.0866025 0.01  0.05 -0.0866025 0.01
+                  0.1 0 -0.01  0.05 0.0866025 -0.01  -0.05 0.0866025 -0.01  -0.1 0 -0.01  -0.05 -0.0866025 -0.01  0.05 -0.0866025 -0.01"/>
+    <!-- Thinner, smaller top plate: cosmetic only. -->
+    <mesh name="hex_top"
+          vertex="0.085 0 0.003  0.0425 0.0736122 0.003  -0.0425 0.0736122 0.003  -0.085 0 0.003  -0.0425 -0.0736122 0.003  0.0425 -0.0736122 0.003
+                  0.085 0 -0.003  0.0425 0.0736122 -0.003  -0.0425 0.0736122 -0.003  -0.085 0 -0.003  -0.0425 -0.0736122 -0.003  0.0425 -0.0736122 -0.003"/>
   </asset>
 
   <default>
@@ -41,8 +62,21 @@
       <!-- Servo model: torque = kp * (ctrl - q), saturated by forcerange. -->
       <position kp="20" forcerange="-1.5 1.5"/>
       <default class="link">
-        <!-- Leg links are visual only: only feet and torso touch the ground. -->
-        <geom type="capsule" size="0.008" contype="0" conaffinity="0" rgba="0.8 0.8 0.85 1"/>
+        <!-- Leg links do not collide: only feet and torso touch the ground. -->
+        <geom type="capsule" size="0.008" contype="0" conaffinity="0" material="alu"/>
+      </default>
+      <default class="deco">
+        <geom contype="0" conaffinity="0" mass="0" group="2"/>
+      </default>
+      <!-- Servo housings: vertical one at the hip (coxa), horizontal ones
+           at the femur and knee joints. Cosmetic only. -->
+      <default class="servo_v">
+        <geom type="box" size="0.013 0.011 0.016" contype="0" conaffinity="0" mass="0"
+              group="2" material="servo"/>
+      </default>
+      <default class="servo_h">
+        <geom type="box" size="0.013 0.016 0.011" contype="0" conaffinity="0" mass="0"
+              group="2" material="servo"/>
       </default>
       <default class="coxa">
         <joint axis="0 0 1" range="-0.785 0.785"/>
@@ -57,7 +91,7 @@
         <position ctrlrange="0 2.6"/>
       </default>
       <default class="foot">
-        <geom type="sphere" size="0.01" mass="0.01" friction="1.0 0.005 0.0001" rgba="0.1 0.1 0.1 1"/>
+        <geom type="sphere" size="0.01" mass="0.01" friction="1.0 0.005 0.0001" material="rubber"/>
         <!-- touch sensor volume: slightly larger than the foot geom -->
         <site type="sphere" size="0.012" rgba="0 0 0 0"/>
       </default>
@@ -66,26 +100,35 @@
 
   <worldbody>
     <light pos="0 0 3" dir="0 0 -1" directional="true"/>
-    <geom name="floor" type="plane" size="10 10 0.1" material="grid"/>
+    <geom name="floor" type="plane" size="0 0 0.05" material="grid"/>
 
     <!-- Stand height: foot 0.10 m below the hip + foot radius 0.01 m. -->
     <body name="torso" pos="0 0 0.11" childclass="hexapod">
       <freejoint name="root"/>
-      <geom name="torso" type="mesh" mesh="hex_plate" mass="1.0" rgba="0.2 0.5 0.8 1"/>
-      <!-- red marker on the front (+x) to see the heading -->
-      <geom type="box" size="0.015 0.015 0.005" pos="0.07 0 0.012" contype="0" conaffinity="0"
-            mass="0" rgba="0.9 0.1 0.1 1"/>
+      <geom name="torso" type="mesh" mesh="hex_plate" mass="1.0" material="carbon"/>
       <site name="imu" pos="0 0 0" size="0.005"/>
+
+      <!-- Cosmetic: top plate, battery pack, sensor head at the front (+x). -->
+      <geom class="deco" type="mesh" mesh="hex_top" pos="0 0 0.013" material="orange"/>
+      <geom class="deco" type="box" size="0.04 0.025 0.012" pos="-0.015 0 0.028" material="carbon"/>
+      <geom class="deco" type="box" size="0.012 0.03 0.012" pos="0.055 0 0.028" material="servo"/>
+      <geom class="deco" type="cylinder" size="0.007 0.003" pos="0.068 0.015 0.03"
+            euler="0 1.5708 0" material="lens"/>
+      <geom class="deco" type="cylinder" size="0.007 0.003" pos="0.068 -0.015 0.03"
+            euler="0 1.5708 0" material="lens"/>
 
       <!-- Leg 0: hip at 0 deg -->
       <body name="leg0_coxa" pos="0.1 0 0" euler="0 0 0">
         <joint name="leg0_coxa" class="coxa"/>
+        <geom class="servo_v"/>
         <geom class="link" fromto="0 0 0 0.05 0 0" mass="0.02"/>
         <body name="leg0_femur" pos="0.05 0 0">
           <joint name="leg0_femur" class="femur"/>
-          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03"/>
+          <geom class="servo_h"/>
+          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03" material="orange"/>
           <body name="leg0_tibia" pos="0.08 0 0">
             <joint name="leg0_tibia" class="tibia"/>
+            <geom class="servo_h"/>
             <geom class="link" fromto="0 0 0 0.12 0 0" mass="0.03"/>
             <geom name="leg0_foot" class="foot" pos="0.12 0 0"/>
             <site name="leg0_foot" class="foot" pos="0.12 0 0"/>
@@ -95,12 +138,15 @@
       <!-- Leg 1: hip at 60 deg -->
       <body name="leg1_coxa" pos="0.05 0.0866025 0" euler="0 0 1.0471976">
         <joint name="leg1_coxa" class="coxa"/>
+        <geom class="servo_v"/>
         <geom class="link" fromto="0 0 0 0.05 0 0" mass="0.02"/>
         <body name="leg1_femur" pos="0.05 0 0">
           <joint name="leg1_femur" class="femur"/>
-          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03"/>
+          <geom class="servo_h"/>
+          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03" material="orange"/>
           <body name="leg1_tibia" pos="0.08 0 0">
             <joint name="leg1_tibia" class="tibia"/>
+            <geom class="servo_h"/>
             <geom class="link" fromto="0 0 0 0.12 0 0" mass="0.03"/>
             <geom name="leg1_foot" class="foot" pos="0.12 0 0"/>
             <site name="leg1_foot" class="foot" pos="0.12 0 0"/>
@@ -110,12 +156,15 @@
       <!-- Leg 2: hip at 120 deg -->
       <body name="leg2_coxa" pos="-0.05 0.0866025 0" euler="0 0 2.0943951">
         <joint name="leg2_coxa" class="coxa"/>
+        <geom class="servo_v"/>
         <geom class="link" fromto="0 0 0 0.05 0 0" mass="0.02"/>
         <body name="leg2_femur" pos="0.05 0 0">
           <joint name="leg2_femur" class="femur"/>
-          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03"/>
+          <geom class="servo_h"/>
+          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03" material="orange"/>
           <body name="leg2_tibia" pos="0.08 0 0">
             <joint name="leg2_tibia" class="tibia"/>
+            <geom class="servo_h"/>
             <geom class="link" fromto="0 0 0 0.12 0 0" mass="0.03"/>
             <geom name="leg2_foot" class="foot" pos="0.12 0 0"/>
             <site name="leg2_foot" class="foot" pos="0.12 0 0"/>
@@ -125,12 +174,15 @@
       <!-- Leg 3: hip at 180 deg -->
       <body name="leg3_coxa" pos="-0.1 0 0" euler="0 0 3.1415927">
         <joint name="leg3_coxa" class="coxa"/>
+        <geom class="servo_v"/>
         <geom class="link" fromto="0 0 0 0.05 0 0" mass="0.02"/>
         <body name="leg3_femur" pos="0.05 0 0">
           <joint name="leg3_femur" class="femur"/>
-          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03"/>
+          <geom class="servo_h"/>
+          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03" material="orange"/>
           <body name="leg3_tibia" pos="0.08 0 0">
             <joint name="leg3_tibia" class="tibia"/>
+            <geom class="servo_h"/>
             <geom class="link" fromto="0 0 0 0.12 0 0" mass="0.03"/>
             <geom name="leg3_foot" class="foot" pos="0.12 0 0"/>
             <site name="leg3_foot" class="foot" pos="0.12 0 0"/>
@@ -140,12 +192,15 @@
       <!-- Leg 4: hip at 240 deg -->
       <body name="leg4_coxa" pos="-0.05 -0.0866025 0" euler="0 0 4.1887902">
         <joint name="leg4_coxa" class="coxa"/>
+        <geom class="servo_v"/>
         <geom class="link" fromto="0 0 0 0.05 0 0" mass="0.02"/>
         <body name="leg4_femur" pos="0.05 0 0">
           <joint name="leg4_femur" class="femur"/>
-          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03"/>
+          <geom class="servo_h"/>
+          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03" material="orange"/>
           <body name="leg4_tibia" pos="0.08 0 0">
             <joint name="leg4_tibia" class="tibia"/>
+            <geom class="servo_h"/>
             <geom class="link" fromto="0 0 0 0.12 0 0" mass="0.03"/>
             <geom name="leg4_foot" class="foot" pos="0.12 0 0"/>
             <site name="leg4_foot" class="foot" pos="0.12 0 0"/>
@@ -155,12 +210,15 @@
       <!-- Leg 5: hip at 300 deg -->
       <body name="leg5_coxa" pos="0.05 -0.0866025 0" euler="0 0 5.2359878">
         <joint name="leg5_coxa" class="coxa"/>
+        <geom class="servo_v"/>
         <geom class="link" fromto="0 0 0 0.05 0 0" mass="0.02"/>
         <body name="leg5_femur" pos="0.05 0 0">
           <joint name="leg5_femur" class="femur"/>
-          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03"/>
+          <geom class="servo_h"/>
+          <geom class="link" fromto="0 0 0 0.08 0 0" mass="0.03" material="orange"/>
           <body name="leg5_tibia" pos="0.08 0 0">
             <joint name="leg5_tibia" class="tibia"/>
+            <geom class="servo_h"/>
             <geom class="link" fromto="0 0 0 0.12 0 0" mass="0.03"/>
             <geom name="leg5_foot" class="foot" pos="0.12 0 0"/>
             <site name="leg5_foot" class="foot" pos="0.12 0 0"/>

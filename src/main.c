@@ -9,6 +9,7 @@
  * Keys:  R = reset, Esc = quit. Mouse: left drag = rotate, right drag = pan,
  *        wheel = zoom.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -35,6 +36,24 @@ static double last_x = 0.0, last_y = 0.0;
 /* Wall-clock instant corresponding to simulation time 0. */
 static double wall_at_sim0 = 0.0;
 
+/* Phase 1 tripod test (temporary, removed in phase 3): key T lifts legs 1,3,5
+ * so the robot stands on legs 0,2,4 only, as during tripod walking. */
+#define NUM_LEGS    6
+#define TRIPOD_LIFT 0.6     /* rad added to the femur target of lifted legs */
+static int tripod_lifted = 0;
+static int touch_adr[NUM_LEGS];   /* index in sensordata, -1 if absent */
+
+static void apply_tripod_test(void)
+{
+    if (m->nkey == 0 || m->nu < 3 * NUM_LEGS)
+        return;                         /* not the hexapod model */
+    const mjtNum *stand = m->key_ctrl;  /* ctrl of keyframe 0 ("stand") */
+    for (int leg = 1; leg < NUM_LEGS; leg += 2) {
+        int femur = 3 * leg + 1;
+        d->ctrl[femur] = stand[femur] + (tripod_lifted ? TRIPOD_LIFT : 0.0);
+    }
+}
+
 /* Monotonic clock in seconds: unaffected by NTP or manual clock changes. */
 static double now_s(void)
 {
@@ -52,6 +71,7 @@ static void reset_sim(void)
         mj_resetData(m, d);
     mj_forward(m, d);          /* recompute derived quantities for rendering */
     wall_at_sim0 = now_s();
+    tripod_lifted = 0;         /* keyframe ctrl has all legs down */
 }
 
 /* ---- GLFW callbacks --------------------------------------------------------- */
@@ -64,6 +84,10 @@ static void on_key(GLFWwindow *w, int key, int scancode, int action, int mods)
     switch (key) {
     case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
     case GLFW_KEY_R:      reset_sim();                            break;
+    case GLFW_KEY_T:
+        tripod_lifted = !tripod_lifted;
+        apply_tripod_test();
+        break;
     default:                                                      break;
     }
 }
@@ -121,6 +145,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "Cannot initialize GLFW\n");
         return EXIT_FAILURE;
     }
+    glfwWindowHint(GLFW_SAMPLES, 4);   /* 4x multisample anti-aliasing */
     GLFWwindow *window = glfwCreateWindow(1200, 900, "Hexapod RTES", NULL, NULL);
     if (!window) {
         fprintf(stderr, "Cannot create GLFW window\n");
@@ -147,6 +172,14 @@ int main(int argc, char **argv)
     cam.distance  = 1.0;
     cam.elevation = -20.0;
     cam.azimuth   = 135.0;
+
+    /* Foot contact sensors "leg<i>_touch": cache their sensordata address. */
+    for (int leg = 0; leg < NUM_LEGS; leg++) {
+        char name[32];
+        snprintf(name, sizeof(name), "leg%d_touch", leg);
+        int id = mj_name2id(m, mjOBJ_SENSOR, name);
+        touch_adr[leg] = (id >= 0) ? (int)m->sensor_adr[id] : -1;
+    }
 
     glfwSetKeyCallback(window, on_key);
     glfwSetMouseButtonCallback(window, on_mouse_button);
@@ -175,11 +208,22 @@ int main(int argc, char **argv)
 
         /* Height of the tracked body: used to check the "stand" pose. */
         double height = (body_id >= 0) ? d->xpos[3 * body_id + 2] : 0.0;
-        char info[128];
-        snprintf(info, sizeof(info), "%.2f s\n%.3f m\nR reset  Esc quit",
-                 d->time, height);
+        /* Feet in contact and largest femur torque (the most loaded joint). */
+        int feet = 0;
+        double tau_max = 0.0;
+        for (int leg = 0; leg < NUM_LEGS; leg++) {
+            if (touch_adr[leg] >= 0 && d->sensordata[touch_adr[leg]] > 0.0)
+                feet++;
+            if (m->nu >= 3 * NUM_LEGS)
+                tau_max = fmax(tau_max, fabs(d->actuator_force[3 * leg + 1]));
+        }
+
+        char info[256];
+        snprintf(info, sizeof(info),
+                 "%.2f s\n%.4f m\n%d\n%.3f Nm\nR reset  T tripod  Esc quit",
+                 d->time, height, feet, tau_max);
         mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport,
-                    "Sim time\nHeight\nKeys", info, &con);
+                    "Sim time\nHeight\nFeet down\nMax femur\nKeys", info, &con);
 
         glfwSwapBuffers(window);
         glfwPollEvents();
