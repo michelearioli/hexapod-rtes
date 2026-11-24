@@ -1,0 +1,21 @@
+<!-- Phase 0 test model: a tilted box falling on a plane.
+     Only used to check build, rendering, real-time stepping and the tracking camera. -->
+<mujoco model="falling_box">
+  <option timestep="0.001"/>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" width="512" height="512"
+             rgb1="0.2 0.3 0.4" rgb2="0.3 0.4 0.5"/>
+    <material name="grid" texture="grid" texrepeat="8 8" reflectance="0.1"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 0 3" dir="0 0 -1" directional="true"/>
+    <geom name="floor" type="plane" size="5 5 0.1" material="grid"/>
+
+    <body name="box" pos="0 0 1" euler="20 30 0">
+      <freejoint/>
+      <geom type="box" size="0.1 0.1 0.1" rgba="0.9 0.5 0.1 1" mass="1"/>
+    </body>
+  </worldbody>
+</mujoco>
