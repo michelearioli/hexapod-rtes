@@ -113,6 +113,63 @@ static void square_target_world(int torso_id, mjtNum out[3])
     mju_addTo3(out, d->xpos + 3 * torso_id);              /* translate */
 }
 
+/* The robot geometry lives in two places: common.h (used by the IK) and the
+ * MJCF model (used by the physics). Check at startup that they agree, so a
+ * length changed in one file only cannot silently break the kinematics.
+ * In the MJCF each segment body is offset from its parent by the length of
+ * the previous segment: coxa body at BODY_RADIUS from the torso, femur body
+ * at L_COXA, tibia body at L_FEMUR, foot site at L_TIBIA from the knee.
+ * Returns the number of mismatches. */
+static int check_model_geometry(void)
+{
+    static const char  *seg[JOINTS_PER_LEG] = { "coxa", "femur", "tibia" };
+    static const double offset[JOINTS_PER_LEG] = { BODY_RADIUS, L_COXA, L_FEMUR };
+    const double tol = 1e-6;
+    int errors = 0;
+    char name[32];
+
+    for (int leg = 0; leg < NUM_LEGS; leg++) {
+        for (int j = 0; j < JOINTS_PER_LEG; j++) {
+            snprintf(name, sizeof(name), "leg%d_%s", leg, seg[j]);
+            int b  = mj_name2id(m, mjOBJ_BODY, name);
+            int jn = mj_name2id(m, mjOBJ_JOINT, name);
+            if (b < 0 || jn < 0) {
+                fprintf(stderr, "model check: %s not found\n", name);
+                errors++;
+                continue;
+            }
+            const mjtNum *pos = m->body_pos + 3 * b;     /* rel. to parent */
+            if (fabs(mju_norm3(pos) - offset[j]) > tol) {
+                fprintf(stderr, "model check: %s offset %.4f, common.h %.4f\n",
+                        name, mju_norm3(pos), offset[j]);
+                errors++;
+            }
+            /* the hip must also sit at the mounting angle alpha_i */
+            if (j == JOINT_COXA &&
+                fabs(remainder(atan2(pos[1], pos[0]) - leg_mount_angle(leg),
+                               2.0 * M_PI)) > tol) {
+                fprintf(stderr, "model check: %s at wrong angle\n", name);
+                errors++;
+            }
+            const mjtNum *range = m->jnt_range + 2 * jn;
+            if (fabs(range[0] - kin_joint_min[j]) > tol ||
+                fabs(range[1] - kin_joint_max[j]) > tol) {
+                fprintf(stderr, "model check: %s range [%.3f %.3f], "
+                        "common.h [%.3f %.3f]\n", name, range[0], range[1],
+                        kin_joint_min[j], kin_joint_max[j]);
+                errors++;
+            }
+        }
+        snprintf(name, sizeof(name), "leg%d_foot", leg);
+        int s = mj_name2id(m, mjOBJ_SITE, name);
+        if (s < 0 || fabs(mju_norm3(m->site_pos + 3 * s) - L_TIBIA) > tol) {
+            fprintf(stderr, "model check: %s missing or not at L_TIBIA\n", name);
+            errors++;
+        }
+    }
+    return errors;
+}
+
 /* Monotonic clock in seconds: unaffected by NTP or manual clock changes. */
 static double now_s(void)
 {
@@ -203,6 +260,17 @@ int main(int argc, char **argv)
     if (!m) {
         fprintf(stderr, "Cannot load %s: %s\n", model_path, err);
         return EXIT_FAILURE;
+    }
+    /* Hexapod model (not the phase 0 test box): geometry must match common.h. */
+    if (mj_name2id(m, mjOBJ_BODY, "leg0_coxa") >= 0) {
+        int errors = check_model_geometry();
+        if (errors) {
+            fprintf(stderr, "%s does not match common.h (%d errors)\n",
+                    model_path, errors);
+            mj_deleteModel(m);
+            return EXIT_FAILURE;
+        }
+        printf("Model geometry matches common.h\n");
     }
     d = mj_makeData(m);
     /* MuJoCo 4 counts are mjtSize (64-bit): cast to long for a portable %ld. */

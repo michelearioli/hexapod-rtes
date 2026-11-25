@@ -16,6 +16,8 @@
                         tibia aligned with the femur
     so the tibia absolute pitch is (theta2 - theta3).
   - Actuator / ctrl index: 3*i + j, with j = 0 coxa, 1 femur, 2 tibia.
+  - Lengths, hip radius/angles and joint ranges are duplicated in
+    src/common.h; main.c checks at startup that the two copies agree.
 
   VISUALS: geoms of class "deco" and "servo_*" are cosmetic only: no mass,
   no collisions (geom group 2). Physics is defined by the other geoms.

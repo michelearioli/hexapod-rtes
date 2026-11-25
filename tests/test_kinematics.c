@@ -113,6 +113,23 @@ static void test_unreachable(void)
     CHECK_NEAR(q[0] + q[1] + q[2], 6.0, 0, "q unchanged");
 }
 
+/* 6. Reachable points that violate one joint limit are rejected
+ *    (one case per joint) and q is left untouched. */
+static void test_out_of_range(void)
+{
+    double q[3] = { 1.0, 2.0, 3.0 };
+    /* foot 52 deg to the side: coxa beyond +45 deg */
+    CHECK_NEAR(leg_ik((vec3_t){ 0.10, 0.13, -0.10 }, q), KIN_OUT_OF_RANGE, 0,
+               "coxa limit");
+    /* foot high above the hip: femur beyond +90 deg */
+    CHECK_NEAR(leg_ik((vec3_t){ 0.10, 0.0, 0.12 }, q), KIN_OUT_OF_RANGE, 0,
+               "femur limit");
+    /* foot right under the femur joint: knee folded beyond 2.6 rad */
+    CHECK_NEAR(leg_ik((vec3_t){ 0.051, 0.0, -0.045 }, q), KIN_OUT_OF_RANGE, 0,
+               "tibia limit");
+    CHECK_NEAR(q[0] + q[1] + q[2], 6.0, 0, "q unchanged");
+}
+
 int main(void)
 {
     test_reference_example();
@@ -120,6 +137,7 @@ int main(void)
     test_fk_then_ik();
     test_frames();
     test_unreachable();
+    test_out_of_range();
 
     if (failures) {
         printf("%d check(s) FAILED\n", failures);

@@ -16,8 +16,13 @@ typedef struct {
 } vec3_t;
 
 /* Return codes of leg_ik(). */
-#define KIN_OK           0
-#define KIN_UNREACHABLE (-1)   /* point outside the leg workspace */
+#define KIN_OK              0
+#define KIN_UNREACHABLE   (-1)   /* point outside the leg workspace */
+#define KIN_OUT_OF_RANGE  (-2)   /* reachable, but a joint limit is violated */
+
+/* Joint limits used by leg_ik(), indexed by JOINT_COXA/FEMUR/TIBIA. */
+extern const double kin_joint_min[3];
+extern const double kin_joint_max[3];
 
 /* Mounting angle alpha_i of leg i (rad). */
 double leg_mount_angle(int leg);
@@ -32,8 +37,10 @@ vec3_t leg_to_body(int leg, vec3_t p_leg);
 vec3_t leg_fk(const double q[3]);
 
 /* Inverse kinematics: foot position in the leg frame -> joint angles
- * (knee-up solution). On KIN_UNREACHABLE q is left unchanged, so the
- * caller keeps commanding the last valid angles. */
+ * (knee-up solution). On any error (KIN_UNREACHABLE, KIN_OUT_OF_RANGE)
+ * q is left unchanged, so the caller keeps commanding the last valid
+ * angles. Without the range check MuJoCo would silently clamp the servo
+ * target (ctrlrange) and the foot would end up in a wrong place. */
 int leg_ik(vec3_t p_leg, double q[3]);
 
 #endif /* KINEMATICS_H */

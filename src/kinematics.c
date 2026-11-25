@@ -17,6 +17,9 @@
 
 #include "common.h"
 
+const double kin_joint_min[3] = { COXA_MIN, FEMUR_MIN, TIBIA_MIN };
+const double kin_joint_max[3] = { COXA_MAX, FEMUR_MAX, TIBIA_MAX };
+
 double leg_mount_angle(int leg)
 {
     return leg * (2.0 * M_PI / NUM_LEGS);   /* i * 60 deg */
@@ -84,8 +87,16 @@ int leg_ik(vec3_t p, double q[3])
     double alpha = safe_acos((L2 * L2 + d * d - L3 * L3) / (2.0 * L2 * d));
     double knee  = safe_acos((L2 * L2 + L3 * L3 - d * d) / (2.0 * L2 * L3));
 
-    q[JOINT_COXA]  = t1;
-    q[JOINT_FEMUR] = atan2(p.z, r) + alpha;     /* knee-up solution */
-    q[JOINT_TIBIA] = M_PI - knee;               /* bend from straight */
+    double sol[3];
+    sol[JOINT_COXA]  = t1;
+    sol[JOINT_FEMUR] = atan2(p.z, r) + alpha;   /* knee-up solution */
+    sol[JOINT_TIBIA] = M_PI - knee;             /* bend from straight */
+
+    /* Reject solutions outside the joint limits; write q only if valid. */
+    for (int j = 0; j < 3; j++)
+        if (sol[j] < kin_joint_min[j] || sol[j] > kin_joint_max[j])
+            return KIN_OUT_OF_RANGE;
+    for (int j = 0; j < 3; j++)
+        q[j] = sol[j];
     return KIN_OK;
 }

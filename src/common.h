@@ -20,4 +20,13 @@
 /* Joint index inside a leg; actuator/ctrl index is JOINTS_PER_LEG*leg + j. */
 enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 
+/* Joint limits (rad): same values as the joint "range" in the MJCF.
+ * Both copies are checked against each other at startup (main.c). */
+#define COXA_MIN   (-0.785)
+#define COXA_MAX     0.785
+#define FEMUR_MIN  (-1.0)
+#define FEMUR_MAX    1.57
+#define TIBIA_MIN    0.0
+#define TIBIA_MAX    2.6
+
 #endif /* COMMON_H */
