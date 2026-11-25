@@ -1,12 +1,11 @@
 /*
- * main.c - Phase 0: load an MJCF model, advance it in real time and render it
- * with a camera that tracks a body.
- *
- * Single-threaded on purpose: physics and rendering share one loop here.
- * The real-time architecture (one periodic thread per task) arrives in phase 4.
+ * main.c - Phase 3: the hexapod walks with a tripod gait, driven from the
+ * keyboard. Physics (1 kHz), locomotion control (100 Hz) and rendering
+ * share one loop here; in phase 4 each becomes its own periodic thread.
  *
  * Usage: ./hexapod [model.xml]
- * Keys:  R = reset, T = tripod test, K = IK square demo, Esc = quit.
+ * Keys:  arrows = forward/back/left/right, Q/E = turn left/right (hold),
+ *        R = reset, Esc = quit.
  * Mouse: left drag = rotate, right drag = pan, wheel = zoom.
  */
 #include <math.h>
@@ -18,6 +17,7 @@
 #include <mujoco/mujoco.h>
 
 #include "common.h"
+#include "gait.h"
 #include "kinematics.h"
 
 #define DEFAULT_MODEL MODEL_DIR "/hexapod/hexapod.xml"
@@ -39,78 +39,42 @@ static double last_x = 0.0, last_y = 0.0;
 /* Wall-clock instant corresponding to simulation time 0. */
 static double wall_at_sim0 = 0.0;
 
-/* Phase 1 tripod test (temporary, removed in phase 3): key T lifts legs 1,3,5
- * so the robot stands on legs 0,2,4 only, as during tripod walking. */
-#define TRIPOD_LIFT 0.6     /* rad added to the femur target of lifted legs */
-static int tripod_lifted = 0;
-static int square_demo = 0;       /* phase 2 demo, see below */
-static int touch_adr[NUM_LEGS];   /* index in sensordata, -1 if absent */
+/* ---- Locomotion control ---------------------------------------------------
+ * Phase 3: single thread, called from the physics loop every
+ * CONTROL_DECIMATION steps. In phase 4 gait_step() moves to the coordinator
+ * thread, leg_update() to the 6 leg threads, and leg_q becomes the shared
+ * "desired angles" buffer that the physics thread copies into ctrl. */
+#define CONTROL_DECIMATION (PHYSICS_HZ / CONTROL_HZ)   /* 10 physics steps */
 
-static void apply_tripod_test(void)
+static int          is_hexapod = 0;   /* 0 for the phase 0 test model */
+static gait_state_t gait;
+static body_cmd_t   key_cmd;          /* requested by the keyboard */
+static double       leg_q[NUM_LEGS][JOINTS_PER_LEG];   /* desired angles */
+static long         step_count = 0;   /* physics steps since reset */
+static long         kin_errors = 0;   /* IK failures since reset */
+static int          touch_adr[NUM_LEGS];   /* index in sensordata, -1 if absent */
+
+static void control_tick(void)
 {
-    if (m->nkey == 0 || m->nu < 3 * NUM_LEGS)
-        return;                         /* not the hexapod model */
-    const mjtNum *stand = m->key_ctrl;  /* ctrl of keyframe 0 ("stand") */
-    for (int leg = 1; leg < NUM_LEGS; leg += 2) {
-        int femur = 3 * leg + 1;
-        d->ctrl[femur] = stand[femur] + (tripod_lifted ? TRIPOD_LIFT : 0.0);
-    }
-}
-
-/* Phase 2 IK demo (temporary, removed in phase 3): key K lifts leg 0 and
- * moves its foot along a horizontal square, using only leg_ik(). The other
- * 5 legs keep the robot up. A green sphere shows the commanded point. */
-#define SQUARE_LEG    0
-#define SQUARE_PERIOD 4.0   /* s for one full square */
-static vec3_t square_target;      /* current target, leg frame */
-
-/* Point on the square at time t: 4 corners, linear interpolation. */
-static vec3_t square_point(double t)
-{
-    static const vec3_t corner[4] = {
-        { 0.12, -0.03, -0.05 }, { 0.18, -0.03, -0.05 },
-        { 0.18,  0.03, -0.05 }, { 0.12,  0.03, -0.05 },
-    };
-    double s = fmod(t / SQUARE_PERIOD, 1.0) * 4.0;   /* 0..4 */
-    int    k = (int)s;                               /* side index */
-    double u = s - k;                                /* 0..1 on the side */
-    vec3_t a = corner[k], b = corner[(k + 1) % 4];
-    return (vec3_t){ a.x + u * (b.x - a.x),
-                     a.y + u * (b.y - a.y),
-                     a.z + u * (b.z - a.z) };
-}
-
-/* Called before every mj_step: IK -> servo targets of SQUARE_LEG. */
-static void update_square_demo(void)
-{
-    if (!square_demo || m->nu < NUM_JOINTS)
-        return;
-    square_target = square_point(d->time);
-    double q[JOINTS_PER_LEG];
-    if (leg_ik(square_target, q) == KIN_OK)
+    gait_step(&gait, key_cmd, 1.0 / CONTROL_HZ);           /* coordinator */
+    for (int leg = 0; leg < NUM_LEGS; leg++) {
+        if (leg_update(leg, &gait, leg_q[leg]) != KIN_OK)  /* one leg */
+            kin_errors++;            /* leg_q unchanged: last valid angles */
         for (int j = 0; j < JOINTS_PER_LEG; j++)
-            d->ctrl[JOINTS_PER_LEG * SQUARE_LEG + j] = q[j];
-}
-
-/* Put SQUARE_LEG back to its "stand" servo targets. */
-static void stop_square_demo(void)
-{
-    square_demo = 0;
-    if (m->nkey == 0 || m->nu < NUM_JOINTS)
-        return;
-    for (int j = 0; j < JOINTS_PER_LEG; j++) {
-        int i = JOINTS_PER_LEG * SQUARE_LEG + j;
-        d->ctrl[i] = m->key_ctrl[i];
+            d->ctrl[JOINTS_PER_LEG * leg + j] = leg_q[leg][j];
     }
 }
 
-/* Leg-frame target -> world frame, through the current torso pose. */
-static void square_target_world(int torso_id, mjtNum out[3])
+/* Keyboard -> velocity command, polled once per frame. Holding a key keeps
+ * the command, releasing it brings it back to zero (dead-man behaviour);
+ * the coordinator then ramps the robot to a stop. */
+static void read_keyboard_cmd(GLFWwindow *w)
 {
-    vec3_t pb = leg_to_body(SQUARE_LEG, square_target);
-    mjtNum p_body[3] = { pb.x, pb.y, pb.z };
-    mju_mulMatVec3(out, d->xmat + 9 * torso_id, p_body);  /* rotate */
-    mju_addTo3(out, d->xpos + 3 * torso_id);              /* translate */
+#define KEY(k) (glfwGetKey(w, GLFW_KEY_##k) == GLFW_PRESS)
+    key_cmd.vx = VX_MAX * (KEY(UP)   - KEY(DOWN));
+    key_cmd.vy = VY_MAX * (KEY(LEFT) - KEY(RIGHT));
+    key_cmd.wz = WZ_MAX * (KEY(Q)    - KEY(E));
+#undef KEY
 }
 
 /* The robot geometry lives in two places: common.h (used by the IK) and the
@@ -187,8 +151,15 @@ static void reset_sim(void)
         mj_resetData(m, d);
     mj_forward(m, d);          /* recompute derived quantities for rendering */
     wall_at_sim0 = now_s();
-    tripod_lifted = 0;         /* keyframe ctrl has all legs down */
-    square_demo   = 0;
+
+    /* Gait standing still; desired angles = "stand" servo targets. */
+    gait_init(&gait);
+    step_count = 0;
+    kin_errors = 0;
+    if (is_hexapod)
+        for (int leg = 0; leg < NUM_LEGS; leg++)
+            for (int j = 0; j < JOINTS_PER_LEG; j++)
+                leg_q[leg][j] = d->ctrl[JOINTS_PER_LEG * leg + j];
 }
 
 /* ---- GLFW callbacks --------------------------------------------------------- */
@@ -201,20 +172,6 @@ static void on_key(GLFWwindow *w, int key, int scancode, int action, int mods)
     switch (key) {
     case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
     case GLFW_KEY_R:      reset_sim();                            break;
-    case GLFW_KEY_T:           /* tripod and square demo are exclusive */
-        stop_square_demo();
-        tripod_lifted = !tripod_lifted;
-        apply_tripod_test();
-        break;
-    case GLFW_KEY_K:
-        if (square_demo) {
-            stop_square_demo();
-        } else {
-            tripod_lifted = 0;
-            apply_tripod_test();
-            square_demo = 1;
-        }
-        break;
     default:                                                      break;
     }
 }
@@ -271,6 +228,7 @@ int main(int argc, char **argv)
             return EXIT_FAILURE;
         }
         printf("Model geometry matches common.h\n");
+        is_hexapod = (m->nu == NUM_JOINTS);
     }
     d = mj_makeData(m);
     /* MuJoCo 4 counts are mjtSize (64-bit): cast to long for a portable %ld. */
@@ -318,7 +276,6 @@ int main(int argc, char **argv)
         int id = mj_name2id(m, mjOBJ_SENSOR, name);
         touch_adr[leg] = (id >= 0) ? (int)m->sensor_adr[id] : -1;
     }
-    int foot_site = mj_name2id(m, mjOBJ_SITE, "leg0_foot");  /* SQUARE_LEG */
 
     glfwSetKeyCallback(window, on_key);
     glfwSetMouseButtonCallback(window, on_mouse_button);
@@ -337,29 +294,18 @@ int main(int argc, char **argv)
             wall_at_sim0 = now_s() - d->time;
             target = d->time;
         }
+        read_keyboard_cmd(window);
         while (d->time < target) {
-            update_square_demo();      /* 1 kHz, like a real servo loop */
+            /* control at 100 Hz, physics at 1 kHz */
+            if (is_hexapod && step_count % CONTROL_DECIMATION == 0)
+                control_tick();
+            step_count++;
             mj_step(m, d);
         }
 
         mjrRect viewport = {0, 0, 0, 0};
         glfwGetFramebufferSize(window, &viewport.width, &viewport.height);
         mjv_updateScene(m, d, &opt, NULL, &cam, mjCAT_ALL, &scn);
-
-        /* Square demo: draw the commanded point and measure how far the
-         * real foot is from it (servo lag + IK/model mismatch). */
-        double foot_err = 0.0;
-        if (square_demo && body_id >= 0 && foot_site >= 0) {
-            mjtNum pw[3];
-            square_target_world(body_id, pw);
-            foot_err = mju_dist3(pw, d->site_xpos + 3 * foot_site);
-            if (scn.ngeom < scn.maxgeom) {
-                const mjtNum size[3] = { 0.006, 0.0, 0.0 };
-                const float  rgba[4] = { 0.1f, 1.0f, 0.2f, 0.8f };
-                mjv_initGeom(&scn.geoms[scn.ngeom++], mjGEOM_SPHERE,
-                             size, pw, NULL, rgba);
-            }
-        }
 
         mjr_render(viewport, &scn, &con);
 
@@ -375,13 +321,18 @@ int main(int argc, char **argv)
                 tau_max = fmax(tau_max, fabs(d->actuator_force[3 * leg + 1]));
         }
 
-        char info[256];
+        char info[512];
         snprintf(info, sizeof(info),
-                 "%.2f s\n%.4f m\n%d\n%.3f Nm\n%.1f mm\n"
-                 "R reset  T tripod  K square  Esc quit",
-                 d->time, height, feet, tau_max, foot_err * 1000.0);
+                 "%.2f s\n%.4f m\n%d\n%.3f Nm\n"
+                 "vx %+.2f  vy %+.2f  wz %+.2f\n%s  phase %.2f\n%ld\n"
+                 "arrows move  Q/E turn  R reset  Esc quit",
+                 d->time, height, feet, tau_max,
+                 gait.cmd.vx, gait.cmd.vy, gait.cmd.wz,
+                 gait.walking ? "walking " : "standing", gait.phase,
+                 kin_errors);
         mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport,
-                    "Sim time\nHeight\nFeet down\nMax femur\nFoot error\nKeys",
+                    "Sim time\nHeight\nFeet down\nMax femur\n"
+                    "Command\nGait\nIK errors\nKeys",
                     info, &con);
 
         glfwSwapBuffers(window);

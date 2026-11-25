@@ -29,4 +29,22 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 #define TIBIA_MIN    0.0
 #define TIBIA_MAX    2.6
 
+/* ---- Stance and gait ----------------------------------------------------- */
+#define STAND_REACH     0.15    /* neutral foot: x in the leg frame (m) */
+#define STAND_HEIGHT    0.10    /* neutral foot: hip above the foot center (m) */
+#define STEP_HEIGHT     0.03    /* foot lift during swing (m) */
+#define GAIT_PERIOD     1.0     /* duration of one full gait cycle (s) */
+
+/* Command limits, checked in Python and in tests/test_gait.c: every foot
+ * target stays inside the joint limits for any combination of them. */
+#define VX_MAX          0.15    /* forward speed (m/s) */
+#define VY_MAX          0.10    /* lateral speed (m/s) */
+#define WZ_MAX          0.80    /* yaw rate (rad/s) */
+#define ACC_LIN_MAX     0.30    /* command ramp, linear (m/s^2) */
+#define ACC_ANG_MAX     1.60    /* command ramp, angular (rad/s^2) */
+
+/* ---- Timing -------------------------------------------------------------- */
+#define PHYSICS_HZ      1000    /* = 1 / MJCF timestep */
+#define CONTROL_HZ      100     /* gait coordinator and legs */
+
 #endif /* COMMON_H */

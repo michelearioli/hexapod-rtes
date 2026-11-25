@@ -26,16 +26,16 @@ find_package(Threads REQUIRED)     # pthread (used from phase 4)
 add_compile_definitions(_GNU_SOURCE)      # POSIX/GNU functions, M_PI
 add_compile_options(-Wall -Wextra -Wpedantic)
 
-# --- Kinematics library: pure math, no MuJoCo, no threads ---------------------
-add_library(kinematics STATIC src/kinematics.c)
-target_include_directories(kinematics PUBLIC src)
-target_link_libraries(kinematics PUBLIC m)
+# --- Locomotion library: kinematics + gait. Pure math, no MuJoCo, no threads --
+add_library(locomotion STATIC src/kinematics.c src/gait.c)
+target_include_directories(locomotion PUBLIC src)
+target_link_libraries(locomotion PUBLIC m)
 
 # --- Executable ---------------------------------------------------------------
 add_executable(hexapod src/main.c)
 
 target_include_directories(hexapod PRIVATE "${MUJOCO_DIR}/include")
-target_link_libraries(hexapod PRIVATE kinematics "${MUJOCO_LIB}" glfw Threads::Threads m)
+target_link_libraries(hexapod PRIVATE locomotion "${MUJOCO_LIB}" glfw Threads::Threads m)
 
 target_compile_definitions(hexapod PRIVATE MODEL_DIR="${CMAKE_SOURCE_DIR}/models")
 
@@ -46,5 +46,9 @@ set_target_properties(hexapod PROPERTIES BUILD_RPATH "${MUJOCO_DIR}/lib")
 # --- Tests (run with: ctest --test-dir build) ---------------------------------
 enable_testing()
 add_executable(test_kinematics tests/test_kinematics.c)
-target_link_libraries(test_kinematics PRIVATE kinematics)
+target_link_libraries(test_kinematics PRIVATE locomotion)
 add_test(NAME kinematics COMMAND test_kinematics)
+
+add_executable(test_gait tests/test_gait.c)
+target_link_libraries(test_gait PRIVATE locomotion)
+add_test(NAME gait COMMAND test_gait)
