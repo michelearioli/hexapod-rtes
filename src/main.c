@@ -6,8 +6,8 @@
  * The real-time architecture (one periodic thread per task) arrives in phase 4.
  *
  * Usage: ./hexapod [model.xml]
- * Keys:  R = reset, Esc = quit. Mouse: left drag = rotate, right drag = pan,
- *        wheel = zoom.
+ * Keys:  R = reset, T = tripod test, K = IK square demo, Esc = quit.
+ * Mouse: left drag = rotate, right drag = pan, wheel = zoom.
  */
 #include <math.h>
 #include <stdio.h>
@@ -16,6 +16,9 @@
 
 #include <GLFW/glfw3.h>
 #include <mujoco/mujoco.h>
+
+#include "common.h"
+#include "kinematics.h"
 
 #define DEFAULT_MODEL MODEL_DIR "/hexapod/hexapod.xml"
 #define TRACKED_BODY  "torso"
@@ -38,9 +41,9 @@ static double wall_at_sim0 = 0.0;
 
 /* Phase 1 tripod test (temporary, removed in phase 3): key T lifts legs 1,3,5
  * so the robot stands on legs 0,2,4 only, as during tripod walking. */
-#define NUM_LEGS    6
 #define TRIPOD_LIFT 0.6     /* rad added to the femur target of lifted legs */
 static int tripod_lifted = 0;
+static int square_demo = 0;       /* phase 2 demo, see below */
 static int touch_adr[NUM_LEGS];   /* index in sensordata, -1 if absent */
 
 static void apply_tripod_test(void)
@@ -52,6 +55,62 @@ static void apply_tripod_test(void)
         int femur = 3 * leg + 1;
         d->ctrl[femur] = stand[femur] + (tripod_lifted ? TRIPOD_LIFT : 0.0);
     }
+}
+
+/* Phase 2 IK demo (temporary, removed in phase 3): key K lifts leg 0 and
+ * moves its foot along a horizontal square, using only leg_ik(). The other
+ * 5 legs keep the robot up. A green sphere shows the commanded point. */
+#define SQUARE_LEG    0
+#define SQUARE_PERIOD 4.0   /* s for one full square */
+static vec3_t square_target;      /* current target, leg frame */
+
+/* Point on the square at time t: 4 corners, linear interpolation. */
+static vec3_t square_point(double t)
+{
+    static const vec3_t corner[4] = {
+        { 0.12, -0.03, -0.05 }, { 0.18, -0.03, -0.05 },
+        { 0.18,  0.03, -0.05 }, { 0.12,  0.03, -0.05 },
+    };
+    double s = fmod(t / SQUARE_PERIOD, 1.0) * 4.0;   /* 0..4 */
+    int    k = (int)s;                               /* side index */
+    double u = s - k;                                /* 0..1 on the side */
+    vec3_t a = corner[k], b = corner[(k + 1) % 4];
+    return (vec3_t){ a.x + u * (b.x - a.x),
+                     a.y + u * (b.y - a.y),
+                     a.z + u * (b.z - a.z) };
+}
+
+/* Called before every mj_step: IK -> servo targets of SQUARE_LEG. */
+static void update_square_demo(void)
+{
+    if (!square_demo || m->nu < NUM_JOINTS)
+        return;
+    square_target = square_point(d->time);
+    double q[JOINTS_PER_LEG];
+    if (leg_ik(square_target, q) == KIN_OK)
+        for (int j = 0; j < JOINTS_PER_LEG; j++)
+            d->ctrl[JOINTS_PER_LEG * SQUARE_LEG + j] = q[j];
+}
+
+/* Put SQUARE_LEG back to its "stand" servo targets. */
+static void stop_square_demo(void)
+{
+    square_demo = 0;
+    if (m->nkey == 0 || m->nu < NUM_JOINTS)
+        return;
+    for (int j = 0; j < JOINTS_PER_LEG; j++) {
+        int i = JOINTS_PER_LEG * SQUARE_LEG + j;
+        d->ctrl[i] = m->key_ctrl[i];
+    }
+}
+
+/* Leg-frame target -> world frame, through the current torso pose. */
+static void square_target_world(int torso_id, mjtNum out[3])
+{
+    vec3_t pb = leg_to_body(SQUARE_LEG, square_target);
+    mjtNum p_body[3] = { pb.x, pb.y, pb.z };
+    mju_mulMatVec3(out, d->xmat + 9 * torso_id, p_body);  /* rotate */
+    mju_addTo3(out, d->xpos + 3 * torso_id);              /* translate */
 }
 
 /* Monotonic clock in seconds: unaffected by NTP or manual clock changes. */
@@ -72,6 +131,7 @@ static void reset_sim(void)
     mj_forward(m, d);          /* recompute derived quantities for rendering */
     wall_at_sim0 = now_s();
     tripod_lifted = 0;         /* keyframe ctrl has all legs down */
+    square_demo   = 0;
 }
 
 /* ---- GLFW callbacks --------------------------------------------------------- */
@@ -84,9 +144,19 @@ static void on_key(GLFWwindow *w, int key, int scancode, int action, int mods)
     switch (key) {
     case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
     case GLFW_KEY_R:      reset_sim();                            break;
-    case GLFW_KEY_T:
+    case GLFW_KEY_T:           /* tripod and square demo are exclusive */
+        stop_square_demo();
         tripod_lifted = !tripod_lifted;
         apply_tripod_test();
+        break;
+    case GLFW_KEY_K:
+        if (square_demo) {
+            stop_square_demo();
+        } else {
+            tripod_lifted = 0;
+            apply_tripod_test();
+            square_demo = 1;
+        }
         break;
     default:                                                      break;
     }
@@ -180,6 +250,7 @@ int main(int argc, char **argv)
         int id = mj_name2id(m, mjOBJ_SENSOR, name);
         touch_adr[leg] = (id >= 0) ? (int)m->sensor_adr[id] : -1;
     }
+    int foot_site = mj_name2id(m, mjOBJ_SITE, "leg0_foot");  /* SQUARE_LEG */
 
     glfwSetKeyCallback(window, on_key);
     glfwSetMouseButtonCallback(window, on_mouse_button);
@@ -198,12 +269,30 @@ int main(int argc, char **argv)
             wall_at_sim0 = now_s() - d->time;
             target = d->time;
         }
-        while (d->time < target)
+        while (d->time < target) {
+            update_square_demo();      /* 1 kHz, like a real servo loop */
             mj_step(m, d);
+        }
 
         mjrRect viewport = {0, 0, 0, 0};
         glfwGetFramebufferSize(window, &viewport.width, &viewport.height);
         mjv_updateScene(m, d, &opt, NULL, &cam, mjCAT_ALL, &scn);
+
+        /* Square demo: draw the commanded point and measure how far the
+         * real foot is from it (servo lag + IK/model mismatch). */
+        double foot_err = 0.0;
+        if (square_demo && body_id >= 0 && foot_site >= 0) {
+            mjtNum pw[3];
+            square_target_world(body_id, pw);
+            foot_err = mju_dist3(pw, d->site_xpos + 3 * foot_site);
+            if (scn.ngeom < scn.maxgeom) {
+                const mjtNum size[3] = { 0.006, 0.0, 0.0 };
+                const float  rgba[4] = { 0.1f, 1.0f, 0.2f, 0.8f };
+                mjv_initGeom(&scn.geoms[scn.ngeom++], mjGEOM_SPHERE,
+                             size, pw, NULL, rgba);
+            }
+        }
+
         mjr_render(viewport, &scn, &con);
 
         /* Height of the tracked body: used to check the "stand" pose. */
@@ -220,10 +309,12 @@ int main(int argc, char **argv)
 
         char info[256];
         snprintf(info, sizeof(info),
-                 "%.2f s\n%.4f m\n%d\n%.3f Nm\nR reset  T tripod  Esc quit",
-                 d->time, height, feet, tau_max);
+                 "%.2f s\n%.4f m\n%d\n%.3f Nm\n%.1f mm\n"
+                 "R reset  T tripod  K square  Esc quit",
+                 d->time, height, feet, tau_max, foot_err * 1000.0);
         mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport,
-                    "Sim time\nHeight\nFeet down\nMax femur\nKeys", info, &con);
+                    "Sim time\nHeight\nFeet down\nMax femur\nFoot error\nKeys",
+                    info, &con);
 
         glfwSwapBuffers(window);
         glfwPollEvents();
