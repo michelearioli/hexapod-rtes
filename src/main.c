@@ -1,7 +1,10 @@
 /*
- * main.c - Phase 3: the hexapod walks with a tripod gait, driven from the
- * keyboard. Physics (1 kHz), locomotion control (100 Hz) and rendering
- * share one loop here; in phase 4 each becomes its own periodic thread.
+ * main.c - Loads the model, creates the real-time threads, then becomes the
+ * (non real-time) user interface: keyboard, rendering, overlay.
+ *
+ * Phase 4a: physics and locomotion control run in the physics thread
+ * (1 kHz, SCHED_FIFO). main never writes mjData: it reads it under
+ * sim_mutex to draw, and sends commands through shared_state.
  *
  * Usage: ./hexapod [model.xml]
  * Keys:  arrows = forward/back/left/right, Q/E = turn left/right (hold),
@@ -9,9 +12,10 @@
  * Mouse: left drag = rotate, right drag = pan, wheel = zoom.
  */
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
+#include <sys/mman.h>
 
 #include <GLFW/glfw3.h>
 #include <mujoco/mujoco.h>
@@ -19,10 +23,12 @@
 #include "common.h"
 #include "gait.h"
 #include "kinematics.h"
+#include "physics_thread.h"
+#include "rt_utils.h"
+#include "shared_state.h"
 
 #define DEFAULT_MODEL MODEL_DIR "/hexapod/hexapod.xml"
 #define TRACKED_BODY  "torso"
-#define MAX_LAG_S     0.1   /* if simulation lags more than this, resync clock */
 
 /* MuJoCo state. File-scope because GLFW callbacks have no user argument. */
 static mjModel   *m = NULL;
@@ -36,45 +42,20 @@ static mjrContext con;
 static int    btn_left = 0, btn_right = 0;
 static double last_x = 0.0, last_y = 0.0;
 
-/* Wall-clock instant corresponding to simulation time 0. */
-static double wall_at_sim0 = 0.0;
-
-/* ---- Locomotion control ---------------------------------------------------
- * Phase 3: single thread, called from the physics loop every
- * CONTROL_DECIMATION steps. In phase 4 gait_step() moves to the coordinator
- * thread, leg_update() to the 6 leg threads, and leg_q becomes the shared
- * "desired angles" buffer that the physics thread copies into ctrl. */
-#define CONTROL_DECIMATION (PHYSICS_HZ / CONTROL_HZ)   /* 10 physics steps */
-
-static int          is_hexapod = 0;   /* 0 for the phase 0 test model */
-static gait_state_t gait;
-static body_cmd_t   key_cmd;          /* requested by the keyboard */
-static double       leg_q[NUM_LEGS][JOINTS_PER_LEG];   /* desired angles */
-static long         step_count = 0;   /* physics steps since reset */
-static long         kin_errors = 0;   /* IK failures since reset */
-static int          touch_adr[NUM_LEGS];   /* index in sensordata, -1 if absent */
-
-static void control_tick(void)
-{
-    gait_step(&gait, key_cmd, 1.0 / CONTROL_HZ);           /* coordinator */
-    for (int leg = 0; leg < NUM_LEGS; leg++) {
-        if (leg_update(leg, &gait, leg_q[leg]) != KIN_OK)  /* one leg */
-            kin_errors++;            /* leg_q unchanged: last valid angles */
-        for (int j = 0; j < JOINTS_PER_LEG; j++)
-            d->ctrl[JOINTS_PER_LEG * leg + j] = leg_q[leg][j];
-    }
-}
+static int touch_adr[NUM_LEGS];   /* index in sensordata, -1 if absent */
 
 /* Keyboard -> velocity command, polled once per frame. Holding a key keeps
  * the command, releasing it brings it back to zero (dead-man behaviour);
  * the coordinator then ramps the robot to a stop. */
-static void read_keyboard_cmd(GLFWwindow *w)
+static body_cmd_t read_keyboard_cmd(GLFWwindow *w)
 {
+    body_cmd_t c;
 #define KEY(k) (glfwGetKey(w, GLFW_KEY_##k) == GLFW_PRESS)
-    key_cmd.vx = VX_MAX * (KEY(UP)   - KEY(DOWN));
-    key_cmd.vy = VY_MAX * (KEY(LEFT) - KEY(RIGHT));
-    key_cmd.wz = WZ_MAX * (KEY(Q)    - KEY(E));
+    c.vx = VX_MAX * (KEY(UP)   - KEY(DOWN));
+    c.vy = VY_MAX * (KEY(LEFT) - KEY(RIGHT));
+    c.wz = WZ_MAX * (KEY(Q)    - KEY(E));
 #undef KEY
+    return c;
 }
 
 /* The robot geometry lives in two places: common.h (used by the IK) and the
@@ -134,34 +115,6 @@ static int check_model_geometry(void)
     return errors;
 }
 
-/* Monotonic clock in seconds: unaffected by NTP or manual clock changes. */
-static double now_s(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
-}
-
-/* Reset to the first keyframe if the model has one, otherwise to qpos0. */
-static void reset_sim(void)
-{
-    if (m->nkey > 0)
-        mj_resetDataKeyframe(m, d, 0);
-    else
-        mj_resetData(m, d);
-    mj_forward(m, d);          /* recompute derived quantities for rendering */
-    wall_at_sim0 = now_s();
-
-    /* Gait standing still; desired angles = "stand" servo targets. */
-    gait_init(&gait);
-    step_count = 0;
-    kin_errors = 0;
-    if (is_hexapod)
-        for (int leg = 0; leg < NUM_LEGS; leg++)
-            for (int j = 0; j < JOINTS_PER_LEG; j++)
-                leg_q[leg][j] = d->ctrl[JOINTS_PER_LEG * leg + j];
-}
-
 /* ---- GLFW callbacks --------------------------------------------------------- */
 
 static void on_key(GLFWwindow *w, int key, int scancode, int action, int mods)
@@ -171,7 +124,7 @@ static void on_key(GLFWwindow *w, int key, int scancode, int action, int mods)
         return;
     switch (key) {
     case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
-    case GLFW_KEY_R:      reset_sim();                            break;
+    case GLFW_KEY_R:      reset_request();   /* done by physics */ break;
     default:                                                      break;
     }
 }
@@ -219,6 +172,7 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     /* Hexapod model (not the phase 0 test box): geometry must match common.h. */
+    int is_hexapod = 0;
     if (mj_name2id(m, mjOBJ_BODY, "leg0_coxa") >= 0) {
         int errors = check_model_geometry();
         if (errors) {
@@ -229,6 +183,14 @@ int main(int argc, char **argv)
         }
         printf("Model geometry matches common.h\n");
         is_hexapod = (m->nu == NUM_JOINTS);
+    }
+    /* The physics thread advances 1 ms per 1 ms period: the model timestep
+     * must match, or simulated time would run faster/slower than real. */
+    if (fabs(m->opt.timestep - 1.0 / PHYSICS_HZ) > 1e-12) {
+        fprintf(stderr, "timestep %.4f s, expected %.4f s (PHYSICS_HZ)\n",
+                m->opt.timestep, 1.0 / PHYSICS_HZ);
+        mj_deleteModel(m);
+        return EXIT_FAILURE;
     }
     d = mj_makeData(m);
     /* MuJoCo 4 counts are mjtSize (64-bit): cast to long for a portable %ld. */
@@ -282,64 +244,73 @@ int main(int argc, char **argv)
     glfwSetCursorPosCallback(window, on_mouse_move);
     glfwSetScrollCallback(window, on_scroll);
 
-    reset_sim();
+    /* 4. Real-time setup. Lock all memory pages in RAM: a page fault in a
+     *    real-time thread (first touch, or a page swapped out) would stall
+     *    it for an unbounded time. Needs the memlock limit (see README). */
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0)
+        perror("WARNING: mlockall");
 
-    /* 4. Main loop: catch the simulation up to wall-clock time, then render. */
+    shared_init();
+    mj_forward(m, d);          /* valid derived quantities for the first frame */
+    reset_request();           /* the physics thread starts from "stand" */
+
+    physics_args_t pargs = { m, d, is_hexapod };
+    pthread_t physics;
+    if (rt_thread_create(&physics, "physics", physics_thread, &pargs,
+                         PRIO_PHYSICS, CPU_PHYSICS) != 0)
+        return EXIT_FAILURE;
+
+    /* 5. User interface loop (not real-time, paced by vsync). */
     while (!glfwWindowShouldClose(window)) {
-        double target = now_s() - wall_at_sim0;   /* sim time we should be at */
+        cmd_set(read_keyboard_cmd(window));
 
-        /* If we fell too far behind (window dragged, slow frame), do not try
-         * to catch up with hundreds of steps: shift the reference instead. */
-        if (target - d->time > MAX_LAG_S) {
-            wall_at_sim0 = now_s() - d->time;
-            target = d->time;
-        }
-        read_keyboard_cmd(window);
-        while (d->time < target) {
-            /* control at 100 Hz, physics at 1 kHz */
-            if (is_hexapod && step_count % CONTROL_DECIMATION == 0)
-                control_tick();
-            step_count++;
-            mj_step(m, d);
-        }
-
-        mjrRect viewport = {0, 0, 0, 0};
-        glfwGetFramebufferSize(window, &viewport.width, &viewport.height);
-        mjv_updateScene(m, d, &opt, NULL, &cam, mjCAT_ALL, &scn);
-
-        mjr_render(viewport, &scn, &con);
-
-        /* Height of the tracked body: used to check the "stand" pose. */
-        double height = (body_id >= 0) ? d->xpos[3 * body_id + 2] : 0.0;
-        /* Feet in contact and largest femur torque (the most loaded joint). */
+        /* Critical section: only what needs mjData. mjv_updateScene copies
+         * into scn everything mjr_render needs, so drawing (the slow part)
+         * happens after the unlock. Overlay values are copied here too. */
+        double sim_time, height = 0.0, tau_max = 0.0;
         int feet = 0;
-        double tau_max = 0.0;
+        sim_lock();
+        mjv_updateScene(m, d, &opt, NULL, &cam, mjCAT_ALL, &scn);
+        sim_time = d->time;
+        if (body_id >= 0)
+            height = d->xpos[3 * body_id + 2];
         for (int leg = 0; leg < NUM_LEGS; leg++) {
             if (touch_adr[leg] >= 0 && d->sensordata[touch_adr[leg]] > 0.0)
                 feet++;
-            if (m->nu >= 3 * NUM_LEGS)
+            if (is_hexapod)
                 tau_max = fmax(tau_max, fabs(d->actuator_force[3 * leg + 1]));
         }
+        sim_unlock();
 
+        mjrRect viewport = {0, 0, 0, 0};
+        glfwGetFramebufferSize(window, &viewport.width, &viewport.height);
+        mjr_render(viewport, &scn, &con);
+
+        task_health_t ph = health_get(TASK_PHYSICS);
+        body_cmd_t    c  = cmd_get();
         char info[512];
         snprintf(info, sizeof(info),
                  "%.2f s\n%.4f m\n%d\n%.3f Nm\n"
-                 "vx %+.2f  vy %+.2f  wz %+.2f\n%s  phase %.2f\n%ld\n"
+                 "vx %+.2f  vy %+.2f  wz %+.2f\n"
+                 "%s\n%ld jobs, %ld missed, %ld skipped\n"
+                 "last %.0f us, max %.0f us\n"
                  "arrows move  Q/E turn  R reset  Esc quit",
-                 d->time, height, feet, tau_max,
-                 gait.cmd.vx, gait.cmd.vy, gait.cmd.wz,
-                 gait.walking ? "walking " : "standing", gait.phase,
-                 kin_errors);
+                 sim_time, height, feet, tau_max, c.vx, c.vy, c.wz,
+                 rt_policy_name(), ph.cycles, ph.misses, ph.skipped,
+                 ph.last_resp_ns / 1e3, ph.max_resp_ns / 1e3);
         mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport,
                     "Sim time\nHeight\nFeet down\nMax femur\n"
-                    "Command\nGait\nIK errors\nKeys",
+                    "Command\nScheduler\nPhysics\nResponse\nKeys",
                     info, &con);
 
         glfwSwapBuffers(window);
         glfwPollEvents();
     }
 
-    /* 5. Cleanup in reverse order of creation. */
+    /* 6. Stop the threads, wait for them, then free in reverse order. */
+    shared_stop();
+    pthread_join(physics, NULL);
+
     mjv_freeScene(&scn);
     mjr_freeContext(&con);
     mj_deleteData(d);

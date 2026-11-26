@@ -19,7 +19,7 @@ typedef struct {
     double wz;   /* yaw rate, counter-clockwise (rad/s) */
 } body_cmd_t;
 
-/* Gait patterns. Ripple and 5-leg wave are added in phase 5. */
+/* Gait patterns. Only the tripod is used; other gaits are possible extensions. */
 typedef enum {
     GAIT_TRIPOD = 0,
     GAIT_COUNT

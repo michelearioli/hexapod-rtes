@@ -20,7 +20,7 @@ set(MUJOCO_DIR "$ENV{HOME}/.local/opt/mujoco" CACHE PATH "MuJoCo install directo
 find_library(MUJOCO_LIB mujoco PATHS "${MUJOCO_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
 
 find_package(glfw3 3.3 REQUIRED)   # window, OpenGL context, keyboard/mouse
-find_package(Threads REQUIRED)     # pthread (used from phase 4)
+find_package(Threads REQUIRED)     # pthread
 
 # Settings shared by every target (program, library, tests).
 add_compile_definitions(_GNU_SOURCE)      # POSIX/GNU functions, M_PI
@@ -32,7 +32,11 @@ target_include_directories(locomotion PUBLIC src)
 target_link_libraries(locomotion PUBLIC m)
 
 # --- Executable ---------------------------------------------------------------
-add_executable(hexapod src/main.c)
+add_executable(hexapod
+  src/main.c
+  src/shared_state.c
+  src/rt_utils.c
+  src/physics_thread.c)
 
 target_include_directories(hexapod PRIVATE "${MUJOCO_DIR}/include")
 target_link_libraries(hexapod PRIVATE locomotion "${MUJOCO_LIB}" glfw Threads::Threads m)

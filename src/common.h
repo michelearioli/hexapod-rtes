@@ -44,7 +44,21 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 #define ACC_ANG_MAX     1.60    /* command ramp, angular (rad/s^2) */
 
 /* ---- Timing -------------------------------------------------------------- */
-#define PHYSICS_HZ      1000    /* = 1 / MJCF timestep */
+#define PHYSICS_HZ      1000    /* = 1 / MJCF timestep (checked at startup) */
 #define CONTROL_HZ      100     /* gait coordinator and legs */
+#define NSEC_PER_SEC    1000000000L
+
+/* ---- Real-time scheduling ------------------------------------------------ */
+/* 1: SCHED_FIFO with the priorities below. 0: SCHED_OTHER (default Linux
+ * scheduler), used to compare the two in the experiments. */
+#define USE_SCHED_FIFO  1
+
+/* SCHED_FIFO priorities: 1 (lowest) .. 99 (highest). */
+#define PRIO_PHYSICS    80
+
+/* CPU cores. The physics has a core of its own; every other RT thread
+ * shares core 0, so that they really compete and priorities matter. */
+#define CPU_PHYSICS     2
+#define CPU_SHARED      0
 
 #endif /* COMMON_H */
