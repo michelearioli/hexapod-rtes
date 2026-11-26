@@ -34,6 +34,9 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 #define STAND_HEIGHT    0.10    /* neutral foot: hip above the foot center (m) */
 #define STEP_HEIGHT     0.03    /* foot lift during swing (m) */
 #define GAIT_PERIOD     1.0     /* duration of one full gait cycle (s) */
+#define SIT_HEIGHT      0.01    /* hip above foot when seated: the torso
+                                   plate is 1 cm above the ground (m) */
+#define HEIGHT_RATE     0.05    /* sit down / stand up speed (m/s) */
 
 /* Command limits, checked in Python and in tests/test_gait.c: every foot
  * target stays inside the joint limits for any combination of them. */
@@ -59,6 +62,9 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 #define BATTERY_DRAIN_TORQUE  0.0002   /* servos (1/s per Nm) */
 #define BATTERY_FAST_FACTOR   30.0     /* fault B: accelerated drain */
 #define BATTERY_LOW           0.30     /* below: DEGRADED, slower */
+#define BATTERY_CRITICAL      0.10     /* below: EMERGENCY, sit down */
+#define SEATED_TOL            0.01     /* seated if measured height is
+                                          below SIT_HEIGHT + this (m) */
 #define SPEED_SCALE_DEGRADED  0.5      /* max speed factor when DEGRADED */
 
 /* ---- Real-time scheduling ------------------------------------------------ */

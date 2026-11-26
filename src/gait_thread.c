@@ -62,6 +62,10 @@ void *coordinator_thread(void *arg)
             system_state_read(&sys);            /* then cmd: one lock at a time */
             gait_step(&gait, limit_cmd(cmd_get(), sys.speed_scale),
                       1.0 / CONTROL_HZ);
+            /* Sit: speed_scale is 0, so the gait first stops with all
+             * feet down; only then gait_set_height() lowers the body. */
+            gait_set_height(&gait, sys.sit ? SIT_HEIGHT : STAND_HEIGHT,
+                            1.0 / CONTROL_HZ);
         }
 
         /* The cycle release is the coordinator's own release: every leg

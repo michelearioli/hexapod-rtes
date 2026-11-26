@@ -13,24 +13,25 @@
  * register by the compiler and never seen to change; it is also a data
  * race (undefined behaviour in C11). atomic_int fixes both, with no lock. */
 static atomic_int running = 1;
-static atomic_int reset_pending[RESET_COUNT];
+static atomic_int reset_flag[RESET_COUNT];
 
 int  shared_running(void) { return atomic_load(&running); }
 void shared_stop(void)    { atomic_store(&running, 0); }
 
 void reset_request_faults(void)
 {
-    atomic_store(&reset_pending[RESET_SUPERVISOR], 1);
-    atomic_store(&reset_pending[RESET_BATTERY], 1);
+    atomic_store(&reset_flag[RESET_SUPERVISOR], 1);
+    atomic_store(&reset_flag[RESET_BATTERY], 1);
 }
 
 void reset_request_all(void)
 {
     for (int i = 0; i < RESET_COUNT; i++)
-        atomic_store(&reset_pending[i], 1);
+        atomic_store(&reset_flag[i], 1);
 }
 
-int reset_take(int who) { return atomic_exchange(&reset_pending[who], 0); }
+int reset_take(int who)    { return atomic_exchange(&reset_flag[who], 0); }
+int reset_pending(int who) { return atomic_load(&reset_flag[who]); }
 
 /* ---- Locks and data -------------------------------------------------------- */
 static pthread_mutex_t sim_mutex;
@@ -43,7 +44,7 @@ static pthread_rwlock_t  state_rwlock, system_rwlock;
 static robot_state_t     robot_state;
 static faults_t          faults;                    /* all zero: no fault */
 static double            battery = 1.0;             /* full */
-static system_state_t    system_state = { MODE_NORMAL, 0, 1.0 };
+static system_state_t    system_state = { MODE_NORMAL, 0, 1.0, 0, 0 };
 
 static body_cmd_t    cmd;
 static double        angles[NUM_LEGS][JOINTS_PER_LEG];

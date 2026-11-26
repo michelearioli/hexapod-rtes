@@ -104,12 +104,39 @@ static void test_start_stop(void)
               "all feet down when stopped");
 }
 
+/* 5. Sit and stand up: every height between STAND and SIT is reachable,
+ *    the gait does not start walking until it is standing again. */
+static void test_sit(void)
+{
+    gait_state_t g;
+    gait_init(&g);
+    const double dt = 1.0 / CONTROL_HZ;
+    double q[JOINTS_PER_LEG];
+
+    for (int i = 0; i < 300; i++) {
+        gait_set_height(&g, SIT_HEIGHT, dt);
+        for (int leg = 0; leg < NUM_LEGS; leg++)
+            CHECK(leg_update(leg, &g, q) == KIN_OK, "sitting pose reachable");
+    }
+    CHECK(fabs(g.height - SIT_HEIGHT) < 1e-9, "seated");
+
+    body_cmd_t go = { VX_MAX, 0.0, 0.0 };
+    gait_step(&g, go, dt);
+    CHECK(!g.walking, "no walking while seated");
+
+    for (int i = 0; i < 300; i++)
+        gait_set_height(&g, STAND_HEIGHT, dt);
+    gait_step(&g, go, dt);
+    CHECK(g.walking, "walks again once standing");
+}
+
 int main(void)
 {
     test_reachable();
     test_support();
     test_stance_speed();
     test_start_stop();
+    test_sit();
 
     if (failures) {
         printf("%d check(s) FAILED\n", failures);

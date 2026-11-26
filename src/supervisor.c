@@ -14,7 +14,10 @@
  *
  *   NORMAL <--> DEGRADED --> EMERGENCY --> SEATED --(reset)--> NORMAL
  *
- * Phase 5a: only the battery, NORMAL <-> DEGRADED.
+ * Up to phase 5b: the battery.
+ *   battery < 30 %  -> DEGRADED (half speed)
+ *   battery < 10 %  -> EMERGENCY: stop, sit down; when the measured leg
+ *                      height says it is down -> SEATED, servos off.
  */
 #include "supervisor.h"
 
@@ -22,24 +25,42 @@
 #include "rt_utils.h"
 #include "shared_state.h"
 
-/* Measurements -> causes. */
-static unsigned detect(double battery)
+/* Which causes lead to which mode. */
+#define EMERGENCY_CAUSES (CAUSE_BATTERY_CRITICAL)
+#define DEGRADED_CAUSES  (CAUSE_BATTERY_LOW)
+
+/* Measurements -> causes. battery_valid = 0 right after a reset, until
+ * the monitor has published the recharged level. */
+static unsigned detect(double battery, int battery_valid)
 {
     unsigned causes = 0;
+    if (!battery_valid)
+        return causes;
     if (battery < BATTERY_LOW)
         causes |= CAUSE_BATTERY_LOW;
+    if (battery < BATTERY_CRITICAL)
+        causes |= CAUSE_BATTERY_CRITICAL;
     return causes;
 }
 
-/* (mode, causes) -> next mode. Pure function: easy to reason about and to
- * test. DEGRADED is left as soon as its cause disappears. */
-static sys_mode_t next_mode(sys_mode_t mode, unsigned causes)
+/* (mode, causes, seated) -> next mode. Pure function: easy to reason
+ * about and to test.
+ *  - DEGRADED is left as soon as its cause disappears;
+ *  - EMERGENCY is not: once sitting down started, it goes on to SEATED;
+ *  - SEATED is left only with a reset (handled by the caller).
+ * `seated` is measured, not assumed: the legs really are down. */
+static sys_mode_t next_mode(sys_mode_t mode, unsigned causes, int seated)
 {
-    if (mode == MODE_SEATED)
-        return MODE_SEATED;               /* only a reset leaves it */
-    if (causes & CAUSE_BATTERY_LOW)
-        return MODE_DEGRADED;
-    return MODE_NORMAL;
+    switch (mode) {
+    case MODE_SEATED:
+        return MODE_SEATED;
+    case MODE_EMERGENCY:
+        return seated ? MODE_SEATED : MODE_EMERGENCY;
+    default:
+        if (causes & EMERGENCY_CAUSES) return MODE_EMERGENCY;
+        if (causes & DEGRADED_CAUSES)  return MODE_DEGRADED;
+        return MODE_NORMAL;
+    }
 }
 
 static double speed_scale(sys_mode_t mode)
@@ -54,7 +75,7 @@ static double speed_scale(sys_mode_t mode)
 void *supervisor_thread(void *arg)
 {
     (void)arg;
-    system_state_t sys = { MODE_NORMAL, 0, 1.0 };   /* owned by this thread */
+    system_state_t sys = { MODE_NORMAL, 0, 1.0, 0, 0 };  /* owned here */
     rt_period_t period;
 
     start_barrier_wait();
@@ -64,12 +85,27 @@ void *supervisor_thread(void *arg)
         /* 1. Inputs. */
         if (reset_take(RESET_SUPERVISOR))
             sys.mode = MODE_NORMAL;
-        double battery = battery_get();
+        /* Read the flag BEFORE the level: if the monitor has already
+         * acknowledged the reset, the level read afterwards is the new one.
+         * Otherwise right after R the old empty battery would bring the
+         * robot straight back to EMERGENCY. */
+        int battery_valid = !reset_pending(RESET_BATTERY);
+        double battery    = battery_get();
+        robot_state_t rs;
+        robot_state_read(&rs);
 
         /* 2-3. Detect and decide. */
-        sys.causes      = detect(battery);
-        sys.mode        = next_mode(sys.mode, sys.causes);
+        int seated      = rs.leg_height < SIT_HEIGHT + SEATED_TOL;
+        sys.causes      = detect(battery, battery_valid);
+        sys.mode        = next_mode(sys.mode, sys.causes, seated);
+
+        /* Commands for the other threads. Servos off only for an empty
+         * battery, and only once seated: switching them off while
+         * standing would drop the robot. */
         sys.speed_scale = speed_scale(sys.mode);
+        sys.sit         = sys.mode == MODE_EMERGENCY || sys.mode == MODE_SEATED;
+        sys.servos_off  = sys.mode == MODE_SEATED &&
+                          (sys.causes & CAUSE_BATTERY_CRITICAL);
 
         /* 4. Publish. */
         system_state_write(&sys);

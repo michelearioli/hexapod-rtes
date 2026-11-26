@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "common.h"
+#include "kinematics.h"
 #include "rt_utils.h"
 #include "shared_state.h"
 
@@ -99,9 +100,15 @@ void *estimator_thread(void *arg)
         /* 2. Compute outside the lock. */
         clock_gettime(CLOCK_MONOTONIC, &s.stamp);
         quat_to_roll_pitch(quat, &s.roll, &s.pitch);
-        s.feet_down = 0;
-        for (int leg = 0; leg < NUM_LEGS; leg++)
+        s.feet_down  = 0;
+        s.leg_height = 0.0;
+        for (int leg = 0; leg < NUM_LEGS; leg++) {
             s.feet_down += s.foot_force[leg] > 0.0;
+            /* Proprioceptive height: forward kinematics of the measured
+             * angles. The leg frame only rotates about z, so -foot.z is
+             * the hip height above the foot. */
+            s.leg_height -= leg_fk(s.q + JOINTS_PER_LEG * leg).z / NUM_LEGS;
+        }
 
         /* 3. Publish (write lock), then deadline bookkeeping. */
         robot_state_write(&s);

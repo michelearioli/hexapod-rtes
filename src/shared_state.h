@@ -51,6 +51,7 @@ enum { RESET_PHYSICS = 0, RESET_GAIT, RESET_SUPERVISOR, RESET_BATTERY,
 void reset_request_faults(void);
 void reset_request_all(void);
 int  reset_take(int who);       /* 1 once per request, then 0 */
+int  reset_pending(int who);    /* look without taking */
 
 /* ---- Injected faults: main (keyboard) -> threads that apply them, mutex -
  * main is the only writer. Each thread reads the copy and applies only
@@ -79,12 +80,19 @@ typedef enum {
 } sys_mode_t;
 
 /* Causes detected by the supervisor (bit mask): why we are in `mode`. */
-enum { CAUSE_BATTERY_LOW = 1u << 0 };
+enum {
+    CAUSE_BATTERY_LOW      = 1u << 0,
+    CAUSE_BATTERY_CRITICAL = 1u << 1
+};
 
+/* Commands for the other threads, not only the mode: each consumer does
+ * what a field says without having to know the state machine. */
 typedef struct {
     sys_mode_t mode;
     unsigned   causes;         /* CAUSE_* bits */
     double     speed_scale;    /* 0..1, applied to the command limits */
+    int        sit;            /* coordinator: stop, then lower the body */
+    int        servos_off;     /* physics: zero torque on every joint */
 } system_state_t;
 
 void system_state_write(const system_state_t *s);
@@ -131,6 +139,8 @@ typedef struct {
     double torque[NUM_JOINTS];         /* servo torques (Nm) */
     double foot_force[NUM_LEGS];       /* touch sensors (N), 0 = in the air */
     int    feet_down;                  /* feet with foot_force > 0 */
+    double leg_height;                 /* hip above the feet, mean of the 6
+                                          legs, from measured angles + FK */
     double height;                     /* torso height: simulation ground
                                           truth, for overlay/telemetry only */
 } robot_state_t;

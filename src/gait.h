@@ -30,6 +30,7 @@ typedef struct {
     double      phase;     /* global phase in [0, 1) */
     int         walking;   /* 0: standing still, phase frozen */
     body_cmd_t  cmd;       /* ramped command actually used by the legs */
+    double      height;    /* hip above the feet: STAND_HEIGHT..SIT_HEIGHT */
 } gait_state_t;
 
 /* Standing still, tripod, zero command. */
@@ -39,6 +40,11 @@ void gait_init(gait_state_t *g);
  * by dt. Starts walking on a non-zero command; on a zero command it stops
  * at the next half cycle, where every foot is on the ground. */
 void gait_step(gait_state_t *g, body_cmd_t target, double dt);
+
+/* Coordinator tick: move the body height towards target (SIT_HEIGHT or
+ * STAND_HEIGHT) at HEIGHT_RATE. Only while standing still, with all six
+ * feet on the ground: a walking robot first stops, then sits. */
+void gait_set_height(gait_state_t *g, double target, double dt);
 
 /* Foot target of one leg (leg frame) for the current gait state. */
 vec3_t leg_foot_target(int leg, const gait_state_t *g);

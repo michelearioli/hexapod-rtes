@@ -119,6 +119,14 @@ static int check_model_geometry(void)
     return errors;
 }
 
+/* Supervisor causes as text for the overlay, e.g. ": battery critical". */
+static const char *cause_text(unsigned causes)
+{
+    if (causes & CAUSE_BATTERY_CRITICAL) return ": battery critical";
+    if (causes & CAUSE_BATTERY_LOW)      return ": battery low";
+    return "";
+}
+
 /* ---- GLFW callbacks --------------------------------------------------------- */
 
 /* Faults are injected here and only here (main is the only writer of
@@ -343,8 +351,8 @@ int main(int argc, char **argv)
         body_cmd_t c = cmd_get();
         char info[1024];
         snprintf(info, sizeof(info),
-                 "%s%s  (speed x%.1f)\n%.1f %%%s\n"
-                 "%.2f s\n%.4f m\n%d\n%.3f Nm\n"
+                 "%s%s  (speed x%.1f%s%s)\n%.1f %%%s\n"
+                 "%.2f s\n%.4f m  (legs %.4f m)\n%d\n%.3f Nm\n"
                  "roll %+.1f deg  pitch %+.1f deg\n"
                  "vx %+.2f  vy %+.2f  wz %+.2f\n%s\n"
                  "%ld missed, %ld skipped, max %.0f us\n"
@@ -356,11 +364,11 @@ int main(int argc, char **argv)
                  "%ld missed, %ld skipped, max %.0f us\n"
                  "arrows move  Q/E turn  B battery  R reset faults  "
                  "T restart  Esc quit",
-                 sys_mode_name(sys.mode),
-                 (sys.causes & CAUSE_BATTERY_LOW) ? ": battery low" : "",
-                 sys.speed_scale,
+                 sys_mode_name(sys.mode), cause_text(sys.causes),
+                 sys.speed_scale, sys.sit ? ", sit" : "",
+                 sys.servos_off ? ", servos off" : "",
                  battery * 100.0, faults.battery_fast ? "  (fast drain)" : "",
-                 rs.time, rs.height, rs.feet_down, tau_max,
+                 rs.time, rs.height, rs.leg_height, rs.feet_down, tau_max,
                  rs.roll * 180.0 / M_PI, rs.pitch * 180.0 / M_PI,
                  c.vx, c.vy, c.wz,
                  rt_policy_name(),

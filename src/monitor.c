@@ -32,8 +32,14 @@ void *monitor_thread(void *arg)
         robot_state_t rs;
         robot_state_read(&rs);
         faults_t f = faults_get();
-        if (reset_take(RESET_BATTERY))
-            level = 1.0;                  /* R/T: "battery swapped" */
+        /* R/T: "battery swapped". Publish the new level FIRST, then
+         * acknowledge: while the flag is still set, the supervisor knows
+         * the published level is old and ignores it (see supervisor.c). */
+        if (reset_pending(RESET_BATTERY)) {
+            level = 1.0;
+            battery_set(level);
+            reset_take(RESET_BATTERY);
+        }
 
         /* 2. Energy model: idle drain + drain proportional to torque. */
         double tau = 0.0;

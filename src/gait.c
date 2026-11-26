@@ -39,6 +39,7 @@ void gait_init(gait_state_t *g)
     g->phase   = 0.0;
     g->walking = 0;
     g->cmd     = (body_cmd_t){ 0.0, 0.0, 0.0 };
+    g->height  = STAND_HEIGHT;
 }
 
 void gait_step(gait_state_t *g, body_cmd_t target, double dt)
@@ -61,6 +62,12 @@ void gait_step(gait_state_t *g, body_cmd_t target, double dt)
     if (!g->walking) {
         if (!moving)
             return;                 /* standing still: phase frozen */
+        if (fabs(g->height - STAND_HEIGHT) > eps) {
+            /* Sitting or standing up: wait. The ramp must not grow
+             * meanwhile, or the first step would start at full speed. */
+            g->cmd = (body_cmd_t){ 0.0, 0.0, 0.0 };
+            return;
+        }
         g->walking = 1;
     }
 
@@ -79,10 +86,16 @@ void gait_step(gait_state_t *g, body_cmd_t target, double dt)
     g->phase = fmod(next, 1.0);
 }
 
+void gait_set_height(gait_state_t *g, double target, double dt)
+{
+    if (!g->walking)
+        g->height = approach(g->height, target, HEIGHT_RATE * dt);
+}
+
 vec3_t leg_foot_target(int leg, const gait_state_t *g)
 {
     /* Neutral foot position, body frame. */
-    vec3_t home = leg_to_body(leg, (vec3_t){ STAND_REACH, 0.0, -STAND_HEIGHT });
+    vec3_t home = leg_to_body(leg, (vec3_t){ STAND_REACH, 0.0, -g->height });
 
     /* Stride = how far the body moves over this foot during one stance:
      * body velocity at the foot (v + w x p) times stance duration.
