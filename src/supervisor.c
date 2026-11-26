@@ -14,12 +14,16 @@
  *
  *   NORMAL <--> DEGRADED --> EMERGENCY --> SEATED --(reset)--> NORMAL
  *
- * Up to phase 5b: the battery.
+ * Up to phase 5c:
  *   battery < 30 %  -> DEGRADED (half speed)
+ *   gyro spike      -> DEGRADED, stop on the spot; walk again after
+ *                      CALM_TIME of calm gyro and level attitude
  *   battery < 10 %  -> EMERGENCY: stop, sit down; when the measured leg
  *                      height says it is down -> SEATED, servos off.
  */
 #include "supervisor.h"
+
+#include <math.h>
 
 #include "common.h"
 #include "rt_utils.h"
@@ -27,7 +31,32 @@
 
 /* Which causes lead to which mode. */
 #define EMERGENCY_CAUSES (CAUSE_BATTERY_CRITICAL)
-#define DEGRADED_CAUSES  (CAUSE_BATTERY_LOW)
+#define DEGRADED_CAUSES  (CAUSE_BATTERY_LOW | CAUSE_PUSH)
+
+/* Push detector, with memory: a spike switches it on; it switches off
+ * only after CALM_TIME of calm in a row (gyro low AND body level).
+ * Without this hysteresis the robot would restart between two
+ * oscillations of the same push. */
+typedef struct {
+    int active;
+    int calm_cycles;
+} push_detector_t;
+
+static int detect_push(push_detector_t *p, const robot_state_t *rs)
+{
+    const int calm_needed = (int)(CALM_TIME * SUPERVISOR_HZ);
+    if (rs->gyro_peak > GYRO_SPIKE) {
+        p->active      = 1;
+        p->calm_cycles = 0;
+    } else if (p->active) {
+        int calm = rs->gyro_peak < GYRO_CALM &&
+                   fabs(rs->roll) < ATT_CALM && fabs(rs->pitch) < ATT_CALM;
+        p->calm_cycles = calm ? p->calm_cycles + 1 : 0;
+        if (p->calm_cycles >= calm_needed)
+            p->active = 0;
+    }
+    return p->active;
+}
 
 /* Measurements -> causes. battery_valid = 0 right after a reset, until
  * the monitor has published the recharged level. */
@@ -63,19 +92,24 @@ static sys_mode_t next_mode(sys_mode_t mode, unsigned causes, int seated)
     }
 }
 
-static double speed_scale(sys_mode_t mode)
+/* DEGRADED means different things depending on the cause: the most
+ * restrictive one wins. */
+static double speed_scale(sys_mode_t mode, unsigned causes)
 {
-    switch (mode) {
-    case MODE_NORMAL:   return 1.0;
-    case MODE_DEGRADED: return SPEED_SCALE_DEGRADED;
-    default:            return 0.0;       /* EMERGENCY, SEATED: no walking */
-    }
+    if (mode == MODE_EMERGENCY || mode == MODE_SEATED)
+        return 0.0;                       /* no walking */
+    if (causes & CAUSE_PUSH)
+        return 0.0;                       /* stop on the spot */
+    if (causes & CAUSE_BATTERY_LOW)
+        return SPEED_SCALE_DEGRADED;
+    return 1.0;
 }
 
 void *supervisor_thread(void *arg)
 {
     (void)arg;
     system_state_t sys = { MODE_NORMAL, 0, 1.0, 0, 0 };  /* owned here */
+    push_detector_t push = { 0, 0 };
     rt_period_t period;
 
     start_barrier_wait();
@@ -83,8 +117,10 @@ void *supervisor_thread(void *arg)
 
     while (shared_running()) {
         /* 1. Inputs. */
-        if (reset_take(RESET_SUPERVISOR))
+        if (reset_take(RESET_SUPERVISOR)) {
             sys.mode = MODE_NORMAL;
+            push     = (push_detector_t){ 0, 0 };
+        }
         /* Read the flag BEFORE the level: if the monitor has already
          * acknowledged the reset, the level read afterwards is the new one.
          * Otherwise right after R the old empty battery would bring the
@@ -97,12 +133,14 @@ void *supervisor_thread(void *arg)
         /* 2-3. Detect and decide. */
         int seated      = rs.leg_height < SIT_HEIGHT + SEATED_TOL;
         sys.causes      = detect(battery, battery_valid);
+        if (detect_push(&push, &rs))
+            sys.causes |= CAUSE_PUSH;
         sys.mode        = next_mode(sys.mode, sys.causes, seated);
 
         /* Commands for the other threads. Servos off only for an empty
          * battery, and only once seated: switching them off while
          * standing would drop the robot. */
-        sys.speed_scale = speed_scale(sys.mode);
+        sys.speed_scale = speed_scale(sys.mode, sys.causes);
         sys.sit         = sys.mode == MODE_EMERGENCY || sys.mode == MODE_SEATED;
         sys.servos_off  = sys.mode == MODE_SEATED &&
                           (sys.causes & CAUSE_BATTERY_CRITICAL);

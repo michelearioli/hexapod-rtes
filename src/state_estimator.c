@@ -76,6 +76,14 @@ void *estimator_thread(void *arg)
     const mjData *d = a->d;           /* read only, under sim_mutex */
     rt_period_t period;
 
+    /* Peak hold. The supervisor samples the state every 20 ms, this
+     * thread every 5 ms: a short spike between two supervisor reads
+     * would be lost. So we publish the max of the last 4 samples, which
+     * covers exactly one supervisor period. */
+    enum { WIN = ESTIMATOR_HZ / SUPERVISOR_HZ };
+    double rate[WIN] = { 0 };
+    int k = 0;
+
     start_barrier_wait();               /* every thread exists */
     rt_period_start(&period, NSEC_PER_SEC / ESTIMATOR_HZ, TASK_ESTIMATOR);
 
@@ -100,6 +108,11 @@ void *estimator_thread(void *arg)
         /* 2. Compute outside the lock. */
         clock_gettime(CLOCK_MONOTONIC, &s.stamp);
         quat_to_roll_pitch(quat, &s.roll, &s.pitch);
+        rate[k] = hypot(s.gyro[0], s.gyro[1]);  /* roll, pitch rate */
+        k = (k + 1) % WIN;
+        s.gyro_peak = 0.0;
+        for (int i = 0; i < WIN; i++)
+            s.gyro_peak = fmax(s.gyro_peak, rate[i]);
         s.feet_down  = 0;
         s.leg_height = 0.0;
         for (int leg = 0; leg < NUM_LEGS; leg++) {

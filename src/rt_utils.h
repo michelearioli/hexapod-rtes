@@ -29,6 +29,15 @@ int rt_thread_create(pthread_t *thread, const char *name,
 /* "SCHED_FIFO" or "SCHED_OTHER": what the threads actually got. */
 const char *rt_policy_name(void);
 
+/* Keep every CPU out of deep idle states (C-states) until
+ * rt_release_cpus(). An idle core that sleeps deeply needs hundreds of
+ * microseconds to wake up: release latency that would add to every
+ * response time. Uses the kernel PM QoS interface /dev/cpu_dma_latency
+ * (the request holds while the file stays open), like cyclictest.
+ * Returns 0, or -1 with a warning if the file cannot be written. */
+int  rt_keep_cpus_awake(void);
+void rt_release_cpus(void);
+
 /* Periodic activation of one task. */
 typedef struct {
     struct timespec release;   /* absolute release time of the current job */
@@ -46,7 +55,8 @@ void rt_period_job_done(rt_period_t *p);
 
 /* Sleep until the next release (absolute time: no drift). If the next
  * release is already in the past, the missed periods are skipped instead
- * of running a burst of back-to-back jobs. */
+ * of running a burst of back-to-back jobs. On wake-up it records the
+ * release latency (now - release). */
 void rt_period_wait(rt_period_t *p);
 
 /* Same measurement for jobs not released by a timer (the legs are

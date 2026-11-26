@@ -238,6 +238,14 @@ void health_report_wait(int task, long wait_ns)
     pthread_mutex_unlock(&health_mutex[task]);
 }
 
+void health_report_latency(int task, long latency_ns)
+{
+    pthread_mutex_lock(&health_mutex[task]);
+    if (latency_ns > health[task].max_latency_ns)
+        health[task].max_latency_ns = latency_ns;
+    pthread_mutex_unlock(&health_mutex[task]);
+}
+
 task_health_t health_get(int task)
 {
     pthread_mutex_lock(&health_mutex[task]);

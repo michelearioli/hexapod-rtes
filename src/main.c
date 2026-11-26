@@ -10,7 +10,8 @@
  *
  * Usage: ./hexapod [model.xml]
  * Keys:  arrows = forward/back/left/right, Q/E = turn left/right (hold),
- *        B = battery fault, R = reset faults, T = restart, Esc = quit.
+ *        B = battery fault, P = push, R = reset faults, T = restart,
+ *        Esc = quit.
  * Mouse: left drag = rotate, right drag = pan, wheel = zoom.
  */
 #include <math.h>
@@ -39,6 +40,10 @@
 /* MuJoCo state. File-scope because GLFW callbacks have no user argument. */
 static mjModel   *m = NULL;
 static mjData    *d = NULL;
+/* main's private copies, used only for drawing: the physics changes m
+ * (servo gains) and d, the renderer never touches the originals. */
+static mjModel   *m_draw = NULL;
+static mjData    *d_draw = NULL;
 static mjvCamera  cam;
 static mjvOption  opt;
 static mjvScene   scn;
@@ -119,12 +124,30 @@ static int check_model_geometry(void)
     return errors;
 }
 
-/* Supervisor causes as text for the overlay, e.g. ": battery critical". */
-static const char *cause_text(unsigned causes)
+/* Supervisor causes as text for the overlay, e.g. ": push, battery low". */
+static void cause_text(unsigned causes, char *buf, size_t size)
 {
-    if (causes & CAUSE_BATTERY_CRITICAL) return ": battery critical";
-    if (causes & CAUSE_BATTERY_LOW)      return ": battery low";
-    return "";
+    static const struct { unsigned bit; const char *name; } cause[] = {
+        { CAUSE_BATTERY_CRITICAL, "battery critical" },
+        { CAUSE_BATTERY_LOW,      "battery low" },
+        { CAUSE_PUSH,             "push" },
+    };
+    size_t len = 0;
+    buf[0] = '\0';
+    for (size_t i = 0; i < sizeof(cause) / sizeof(cause[0]); i++)
+        if ((causes & cause[i].bit) && len < size)
+            len += snprintf(buf + len, size - len, "%s%s",
+                            len ? ", " : ": ", cause[i].name);
+}
+
+/* R and T remove the faults that are a state. push_count is an event
+ * counter: setting it back to 0 would look like a new push to the
+ * physics, so it is kept. */
+static faults_t faults_cleared(faults_t f)
+{
+    faults_t c = { 0 };
+    c.push_count = f.push_count;
+    return c;
 }
 
 /* ---- GLFW callbacks --------------------------------------------------------- */
@@ -137,12 +160,13 @@ static void on_key(GLFWwindow *w, int key, int scancode, int action, int mods)
     if (action != GLFW_PRESS)
         return;
     faults_t f = faults_get();
-    const faults_t none = { 0 };
+    const faults_t cleared = faults_cleared(f);
     switch (key) {
     case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
     case GLFW_KEY_B:      f.battery_fast = 1; faults_set(&f);     break;
-    case GLFW_KEY_R:      faults_set(&none); reset_request_faults(); break;
-    case GLFW_KEY_T:      faults_set(&none); reset_request_all();    break;
+    case GLFW_KEY_P:      f.push_count++;     faults_set(&f);     break;
+    case GLFW_KEY_R:      faults_set(&cleared); reset_request_faults(); break;
+    case GLFW_KEY_T:      faults_set(&cleared); reset_request_all();    break;
     default:                                                      break;
     }
 }
@@ -167,13 +191,13 @@ static void on_mouse_move(GLFWwindow *w, double x, double y)
     glfwGetWindowSize(w, &width, &height);
     int action = btn_left ? mjMOUSE_ROTATE_V : mjMOUSE_MOVE_V;
     /* Displacement is normalized by window height, as MuJoCo expects. */
-    mjv_moveCamera(m, action, dx / height, dy / height, &cam);
+    mjv_moveCamera(m_draw, action, dx / height, dy / height, &cam);
 }
 
 static void on_scroll(GLFWwindow *w, double xoff, double yoff)
 {
     (void)w; (void)xoff;
-    mjv_moveCamera(m, mjMOUSE_ZOOM, 0.0, -0.05 * yoff, &cam);
+    mjv_moveCamera(m_draw, mjMOUSE_ZOOM, 0.0, -0.05 * yoff, &cam);
 }
 
 /* ---- main ------------------------------------------------------------------- */
@@ -215,6 +239,8 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     d = mj_makeData(m);
+    m_draw = mj_copyModel(NULL, m);
+    d_draw = mj_makeData(m_draw);
     /* MuJoCo 4 counts are mjtSize (64-bit): cast to long for a portable %ld. */
     printf("MuJoCo %s, model '%s': nbody=%ld njnt=%ld nu=%ld, timestep=%.4f s\n",
            mj_versionString(), model_path, (long)m->nbody, (long)m->njnt,
@@ -240,8 +266,8 @@ int main(int argc, char **argv)
     mjv_defaultOption(&opt);
     mjv_defaultScene(&scn);
     mjr_defaultContext(&con);
-    mjv_makeScene(m, &scn, 2000);              /* up to 2000 geoms */
-    mjr_makeContext(m, &con, mjFONTSCALE_150);
+    mjv_makeScene(m_draw, &scn, 2000);         /* up to 2000 geoms */
+    mjr_makeContext(m_draw, &con, mjFONTSCALE_150);
 
     /* Camera that follows the tracked body (free camera if not found). */
     int body_id = mj_name2id(m, mjOBJ_BODY, TRACKED_BODY);
@@ -263,6 +289,8 @@ int main(int argc, char **argv)
      *    it for an unbounded time. Needs the memlock limit (see README). */
     if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0)
         perror("WARNING: mlockall");
+    if (rt_keep_cpus_awake() == 0)
+        printf("CPU idle states limited (/dev/cpu_dma_latency = 0)\n");
 
     shared_init();
     mj_forward(m, d);          /* valid derived quantities for the first frame */
@@ -313,13 +341,16 @@ int main(int argc, char **argv)
     while (!glfwWindowShouldClose(window)) {
         cmd_set(read_keyboard_cmd(window));
 
-        /* Critical section: only mjv_updateScene, which copies into scn
-         * everything mjr_render needs, so drawing (the slow part) happens
-         * after the unlock. The overlay values come from the robot state
-         * published by the estimator (rwlock), not from mjData. */
+        /* Critical section: only a copy of the state (mjv_copyData skips
+         * the arrays drawing does not need). mjv_updateScene, which walks
+         * every geom, and the drawing run after the unlock, on the copy.
+         * This is the section the physics may wait for, at priority 80
+         * thanks to PRIO_INHERIT: it must be as short as possible. The
+         * overlay values come from the robot state (rwlock). */
         sim_lock();
-        mjv_updateScene(m, d, &opt, NULL, &cam, mjCAT_ALL, &scn);
+        mjv_copyData(d_draw, m_draw, d);
         sim_unlock();
+        mjv_updateScene(m_draw, d_draw, &opt, NULL, &cam, mjCAT_ALL, &scn);
 
         robot_state_t rs;
         robot_state_read(&rs);
@@ -327,6 +358,15 @@ int main(int argc, char **argv)
         system_state_read(&sys);
         double battery = battery_get();
         faults_t faults = faults_get();
+        char causes[96];
+        cause_text(sys.causes, causes, sizeof(causes));
+        /* Highest gyro peak seen, to calibrate GYRO_SPIKE: compare the
+         * value while walking with the one after P. Cleared by R and T. */
+        static double gyro_max = 0.0;
+        if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS ||
+            glfwGetKey(window, GLFW_KEY_T) == GLFW_PRESS)
+            gyro_max = 0.0;
+        gyro_max = fmax(gyro_max, rs.gyro_peak);
         double tau_max = 0.0;
         for (int leg = 0; leg < NUM_LEGS; leg++)
             tau_max = fmax(tau_max, fabs(rs.torque[JOINTS_PER_LEG * leg + JOINT_FEMUR]));
@@ -353,26 +393,30 @@ int main(int argc, char **argv)
         snprintf(info, sizeof(info),
                  "%s%s  (speed x%.1f%s%s)\n%.1f %%%s\n"
                  "%.2f s\n%.4f m  (legs %.4f m)\n%d\n%.3f Nm\n"
-                 "roll %+.1f deg  pitch %+.1f deg\n"
+                 "roll %+.1f deg  pitch %+.1f deg  gyro %.2f rad/s "
+                 "(max %.2f)\n"
                  "vx %+.2f  vy %+.2f  wz %+.2f\n%s\n"
-                 "%ld missed, %ld skipped, max %.0f us\n"
+                 "%ld missed, %ld skipped, max %.0f us  "
+                 "(latency %.0f, lock wait %.0f)\n"
                  "%ld missed, %ld skipped, max %.0f us\n"
                  "max wait at B %.0f us\n"
                  "%ld missed, worst max %.0f us\n"
                  "%ld missed, %ld skipped, max %.0f us\n"
                  "%ld missed, %ld skipped, max %.0f us\n"
                  "%ld missed, %ld skipped, max %.0f us\n"
-                 "arrows move  Q/E turn  B battery  R reset faults  "
+                 "arrows move  Q/E turn  B battery  P push  R reset faults  "
                  "T restart  Esc quit",
-                 sys_mode_name(sys.mode), cause_text(sys.causes),
+                 sys_mode_name(sys.mode), causes,
                  sys.speed_scale, sys.sit ? ", sit" : "",
                  sys.servos_off ? ", servos off" : "",
                  battery * 100.0, faults.battery_fast ? "  (fast drain)" : "",
                  rs.time, rs.height, rs.leg_height, rs.feet_down, tau_max,
                  rs.roll * 180.0 / M_PI, rs.pitch * 180.0 / M_PI,
+                 rs.gyro_peak, gyro_max,
                  c.vx, c.vy, c.wz,
                  rt_policy_name(),
                  ph.misses, ph.skipped, ph.max_resp_ns / 1e3,
+                 ph.max_latency_ns / 1e3, ph.max_wait_ns / 1e3,
                  co.misses, co.skipped, co.max_resp_ns / 1e3,
                  co.max_wait_ns / 1e3,
                  leg_miss, leg_max / 1e3,
@@ -406,6 +450,9 @@ int main(int argc, char **argv)
 
     mjv_freeScene(&scn);
     mjr_freeContext(&con);
+    rt_release_cpus();
+    mj_deleteData(d_draw);
+    mj_deleteModel(m_draw);
     mj_deleteData(d);
     mj_deleteModel(m);
     glfwTerminate();

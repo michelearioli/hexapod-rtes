@@ -59,6 +59,10 @@ int  reset_pending(int who);    /* look without taking */
  * the faults from the sensors. */
 typedef struct {
     int battery_fast;      /* B: accelerated drain (applied by the monitor) */
+    unsigned push_count;   /* P: number of pushes requested (physics). An
+                              event counter, not a state: the physics
+                              compares it with the last value it saw, so
+                              main stays the only writer. */
 } faults_t;
 
 void     faults_set(const faults_t *f);
@@ -82,7 +86,8 @@ typedef enum {
 /* Causes detected by the supervisor (bit mask): why we are in `mode`. */
 enum {
     CAUSE_BATTERY_LOW      = 1u << 0,
-    CAUSE_BATTERY_CRITICAL = 1u << 1
+    CAUSE_BATTERY_CRITICAL = 1u << 1,
+    CAUSE_PUSH             = 1u << 2
 };
 
 /* Commands for the other threads, not only the mode: each consumer does
@@ -135,6 +140,8 @@ typedef struct {
     struct timespec stamp;             /* CLOCK_MONOTONIC of the sample */
     double roll, pitch;                /* torso attitude from the IMU (rad) */
     double gyro[3];                    /* torso angular velocity (rad/s) */
+    double gyro_peak;                  /* max |roll, pitch rate| over the
+                                          last supervisor period (rad/s) */
     double q[NUM_JOINTS];              /* measured joint angles (rad) */
     double torque[NUM_JOINTS];         /* servo torques (Nm) */
     double foot_force[NUM_LEGS];       /* touch sensors (N), 0 = in the air */
@@ -166,12 +173,14 @@ typedef struct {
     long skipped;         /* periods skipped after an overrun */
     long last_resp_ns;    /* response time of the last job */
     long max_resp_ns;     /* worst response time since start */
-    long max_wait_ns;     /* worst time blocked on a barrier */
+    long max_wait_ns;     /* worst time blocked on a barrier or a lock */
+    long max_latency_ns;  /* worst release latency (wake-up delay) */
 } task_health_t;
 
 void          health_report_job(int task, long response_ns, int missed);
 void          health_report_skipped(int task, long periods);
 void          health_report_wait(int task, long wait_ns);
+void          health_report_latency(int task, long latency_ns);
 task_health_t health_get(int task);
 
 #endif /* SHARED_STATE_H */

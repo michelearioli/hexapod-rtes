@@ -67,6 +67,27 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
                                           below SIT_HEIGHT + this (m) */
 #define SPEED_SCALE_DEGRADED  0.5      /* max speed factor when DEGRADED */
 
+/* ---- Push (fault P) and its detection ------------------------------------ */
+/* A shove from the side and from above: lateral force + roll torque.
+ * The legs are stiff, so the body only rolls if the total moment about
+ * the line of the feet on the far side lifts the near side:
+ *   needed ~ m g * 0.22 m ~ 3.3 Nm
+ *   applied = FORCE * 0.11 m (height) + TORQUE ~ 4.1 Nm
+ * The body tilts ~15 deg and lands back: far from tipping over (the
+ * kinetic energy is ~10x smaller than what it takes to tip).
+ * FORCE stays below the foot friction limit (mu m g ~ 15 N). */
+#define PUSH_FORCE      10.0    /* N, along the body y axis */
+#define PUSH_TORQUE     3.0     /* Nm, rolls the body the same way */
+#define PUSH_DURATION   0.2     /* s */
+
+/* Detection on |roll rate, pitch rate| (yaw is excluded: turning with Q/E
+ * is not a fault). TO BE CALIBRATED with the overlay "max" value. */
+#define GYRO_SPIKE      0.8     /* rad/s: above -> push detected
+                                   (walking peaks measured: <= 0.26) */
+#define GYRO_CALM       0.3     /* rad/s: below -> calm again */
+#define ATT_CALM        0.087   /* rad (5 deg): roll and pitch below */
+#define CALM_TIME       1.0     /* s of calm before walking again */
+
 /* ---- Real-time scheduling ------------------------------------------------ */
 /* 1: SCHED_FIFO with the priorities below. 0: SCHED_OTHER (default Linux
  * scheduler), used to compare the two in the experiments. */
