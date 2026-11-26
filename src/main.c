@@ -2,9 +2,9 @@
  * main.c - Loads the model, creates the real-time threads, then becomes the
  * (non real-time) user interface: keyboard, rendering, overlay.
  *
- * Threads (phase 4b): physics (1 kHz, own core), gait coordinator
- * (100 Hz) and 6 legs (released by the coordinator through barriers),
- * all SCHED_FIFO. main never writes mjData: it reads it under sim_mutex
+ * Threads: physics (1 kHz, own core), gait coordinator (100 Hz),
+ * 6 legs (released by the coordinator through barriers) and state
+ * estimator (200 Hz), all SCHED_FIFO. main never writes mjData: it reads it under sim_mutex
  * to draw, and sends commands through shared_state.
  *
  * Usage: ./hexapod [model.xml]
@@ -28,6 +28,7 @@
 #include "physics_thread.h"
 #include "rt_utils.h"
 #include "shared_state.h"
+#include "state_estimator.h"
 
 #define DEFAULT_MODEL MODEL_DIR "/hexapod/hexapod.xml"
 #define TRACKED_BODY  "torso"
@@ -43,8 +44,6 @@ static mjrContext con;
 /* Mouse state for camera interaction. */
 static int    btn_left = 0, btn_right = 0;
 static double last_x = 0.0, last_y = 0.0;
-
-static int touch_adr[NUM_LEGS];   /* index in sensordata, -1 if absent */
 
 /* Keyboard -> velocity command, polled once per frame. Holding a key keeps
  * the command, releasing it brings it back to zero (dead-man behaviour);
@@ -185,6 +184,10 @@ int main(int argc, char **argv)
         }
         printf("Model geometry matches common.h\n");
         is_hexapod = (m->nu == NUM_JOINTS);
+        if (is_hexapod && estimator_init(m) != 0) {
+            mj_deleteModel(m);
+            return EXIT_FAILURE;
+        }
     }
     /* The physics thread advances 1 ms per 1 ms period: the model timestep
      * must match, or simulated time would run faster/slower than real. */
@@ -233,14 +236,6 @@ int main(int argc, char **argv)
     cam.elevation = -20.0;
     cam.azimuth   = 135.0;
 
-    /* Foot contact sensors "leg<i>_touch": cache their sensordata address. */
-    for (int leg = 0; leg < NUM_LEGS; leg++) {
-        char name[32];
-        snprintf(name, sizeof(name), "leg%d_touch", leg);
-        int id = mj_name2id(m, mjOBJ_SENSOR, name);
-        touch_adr[leg] = (id >= 0) ? (int)m->sensor_adr[id] : -1;
-    }
-
     glfwSetKeyCallback(window, on_key);
     glfwSetMouseButtonCallback(window, on_mouse_button);
     glfwSetCursorPosCallback(window, on_mouse_move);
@@ -262,11 +257,11 @@ int main(int argc, char **argv)
         for (int leg = 0; leg < NUM_LEGS; leg++)
             leg_angles_set(leg, m->key_ctrl + JOINTS_PER_LEG * leg);
 
-    /* main + physics, + coordinator and 6 legs for the hexapod */
-    start_barrier_init(2 + (is_hexapod ? 1 + NUM_LEGS : 0));
+    /* main + physics, + coordinator, 6 legs and estimator for the hexapod */
+    start_barrier_init(2 + (is_hexapod ? 2 + NUM_LEGS : 0));
 
     physics_args_t pargs = { m, d, is_hexapod };
-    pthread_t physics, coordinator, legs[NUM_LEGS];
+    pthread_t physics, coordinator, estimator, legs[NUM_LEGS];
     static const int leg_id[NUM_LEGS] = { 0, 1, 2, 3, 4, 5 };  /* thread args */
     if (rt_thread_create(&physics, "physics", physics_thread, &pargs,
                          PRIO_PHYSICS, CPU_PHYSICS) != 0)
@@ -282,6 +277,9 @@ int main(int argc, char **argv)
                                  (void *)&leg_id[leg], PRIO_LEG, CPU_SHARED) != 0)
                 return EXIT_FAILURE;
         }
+        if (rt_thread_create(&estimator, "estimator", estimator_thread,
+                             &pargs, PRIO_ESTIMATOR, CPU_SHARED) != 0)
+            return EXIT_FAILURE;
     }
 
     start_barrier_wait();      /* all threads created: periods start now */
@@ -290,23 +288,19 @@ int main(int argc, char **argv)
     while (!glfwWindowShouldClose(window)) {
         cmd_set(read_keyboard_cmd(window));
 
-        /* Critical section: only what needs mjData. mjv_updateScene copies
-         * into scn everything mjr_render needs, so drawing (the slow part)
-         * happens after the unlock. Overlay values are copied here too. */
-        double sim_time, height = 0.0, tau_max = 0.0;
-        int feet = 0;
+        /* Critical section: only mjv_updateScene, which copies into scn
+         * everything mjr_render needs, so drawing (the slow part) happens
+         * after the unlock. The overlay values come from the robot state
+         * published by the estimator (rwlock), not from mjData. */
         sim_lock();
         mjv_updateScene(m, d, &opt, NULL, &cam, mjCAT_ALL, &scn);
-        sim_time = d->time;
-        if (body_id >= 0)
-            height = d->xpos[3 * body_id + 2];
-        for (int leg = 0; leg < NUM_LEGS; leg++) {
-            if (touch_adr[leg] >= 0 && d->sensordata[touch_adr[leg]] > 0.0)
-                feet++;
-            if (is_hexapod)
-                tau_max = fmax(tau_max, fabs(d->actuator_force[3 * leg + 1]));
-        }
         sim_unlock();
+
+        robot_state_t rs;
+        robot_state_read(&rs);
+        double tau_max = 0.0;
+        for (int leg = 0; leg < NUM_LEGS; leg++)
+            tau_max = fmax(tau_max, fabs(rs.torque[JOINTS_PER_LEG * leg + JOINT_FEMUR]));
 
         mjrRect viewport = {0, 0, 0, 0};
         glfwGetFramebufferSize(window, &viewport.width, &viewport.height);
@@ -315,6 +309,7 @@ int main(int argc, char **argv)
         /* Health: physics, coordinator, and the worst of the 6 legs. */
         task_health_t ph = health_get(TASK_PHYSICS);
         task_health_t co = health_get(TASK_COORD);
+        task_health_t es = health_get(TASK_ESTIMATOR);
         long leg_miss = 0, leg_max = 0;
         for (int leg = 0; leg < NUM_LEGS; leg++) {
             task_health_t lh = health_get(TASK_LEG0 + leg);
@@ -326,22 +321,27 @@ int main(int argc, char **argv)
         char info[768];
         snprintf(info, sizeof(info),
                  "%.2f s\n%.4f m\n%d\n%.3f Nm\n"
+                 "roll %+.1f deg  pitch %+.1f deg\n"
                  "vx %+.2f  vy %+.2f  wz %+.2f\n%s\n"
                  "%ld missed, %ld skipped, max %.0f us\n"
                  "%ld missed, %ld skipped, max %.0f us\n"
                  "max wait at B %.0f us\n"
                  "%ld missed, worst max %.0f us\n"
+                 "%ld missed, %ld skipped, max %.0f us\n"
                  "arrows move  Q/E turn  R reset  Esc quit",
-                 sim_time, height, feet, tau_max, c.vx, c.vy, c.wz,
+                 rs.time, rs.height, rs.feet_down, tau_max,
+                 rs.roll * 180.0 / M_PI, rs.pitch * 180.0 / M_PI,
+                 c.vx, c.vy, c.wz,
                  rt_policy_name(),
                  ph.misses, ph.skipped, ph.max_resp_ns / 1e3,
                  co.misses, co.skipped, co.max_resp_ns / 1e3,
                  co.max_wait_ns / 1e3,
-                 leg_miss, leg_max / 1e3);
+                 leg_miss, leg_max / 1e3,
+                 es.misses, es.skipped, es.max_resp_ns / 1e3);
         mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport,
-                    "Sim time\nHeight\nFeet down\nMax femur\n"
+                    "Sim time\nHeight\nFeet down\nMax femur\nAttitude\n"
                     "Command\nScheduler\nPhysics\nCoordinator\n\n"
-                    "Legs\nKeys",
+                    "Legs\nEstimator\nKeys",
                     info, &con);
 
         glfwSwapBuffers(window);
@@ -357,6 +357,7 @@ int main(int argc, char **argv)
         pthread_join(coordinator, NULL);
         for (int leg = 0; leg < NUM_LEGS; leg++)
             pthread_join(legs[leg], NULL);
+        pthread_join(estimator, NULL);
     }
 
     mjv_freeScene(&scn);

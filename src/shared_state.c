@@ -32,6 +32,8 @@ static pthread_mutex_t cmd_mutex;
 static pthread_mutex_t angle_mutex[NUM_LEGS];
 static pthread_mutex_t health_mutex[TASK_COUNT];
 static pthread_barrier_t barrier_a, barrier_b, barrier_start;
+static pthread_rwlock_t  state_rwlock;
+static robot_state_t     robot_state;
 
 static body_cmd_t    cmd;
 static double        angles[NUM_LEGS][JOINTS_PER_LEG];
@@ -60,6 +62,15 @@ void shared_init(void)
         mutex_init(&angle_mutex[i], 0);
     for (int i = 0; i < TASK_COUNT; i++)
         mutex_init(&health_mutex[i], 0);
+
+    /* glibc's rwlock prefers readers by default: with readers arriving
+     * continuously the writer could wait forever. Ask for writers first. */
+    pthread_rwlockattr_t ra;
+    pthread_rwlockattr_init(&ra);
+    pthread_rwlockattr_setkind_np(&ra,
+                                  PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
+    pthread_rwlock_init(&state_rwlock, &ra);
+    pthread_rwlockattr_destroy(&ra);
 
     /* coordinator + 6 legs meet at both barriers */
     pthread_barrier_init(&barrier_a, NULL, 1 + NUM_LEGS);
@@ -116,6 +127,21 @@ void cycle_read(gait_cycle_t *c)          { *c = cycle; }
 
 void cycle_barrier_a(void) { pthread_barrier_wait(&barrier_a); }
 void cycle_barrier_b(void) { pthread_barrier_wait(&barrier_b); }
+
+/* ---- Robot state (one writer, many readers) ---------------------------------- */
+void robot_state_write(const robot_state_t *s)
+{
+    pthread_rwlock_wrlock(&state_rwlock);
+    robot_state = *s;
+    pthread_rwlock_unlock(&state_rwlock);
+}
+
+void robot_state_read(robot_state_t *s)
+{
+    pthread_rwlock_rdlock(&state_rwlock);   /* readers run in parallel */
+    *s = robot_state;
+    pthread_rwlock_unlock(&state_rwlock);
+}
 
 /* ---- Thread health --------------------------------------------------------- */
 void health_report_job(int task, long response_ns, int missed)

@@ -46,6 +46,7 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 /* ---- Timing -------------------------------------------------------------- */
 #define PHYSICS_HZ      1000    /* = 1 / MJCF timestep (checked at startup) */
 #define CONTROL_HZ      100     /* gait coordinator and legs */
+#define ESTIMATOR_HZ    200     /* sensor reading -> robot state */
 #define NSEC_PER_SEC    1000000000L
 
 /* ---- Real-time scheduling ------------------------------------------------ */
@@ -57,6 +58,7 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 #define PRIO_PHYSICS    80
 #define PRIO_COORD      75      /* gait coordinator */
 #define PRIO_LEG        70      /* the 6 leg threads */
+#define PRIO_ESTIMATOR  60
 
 /* CPU cores. The physics has a core of its own; every other RT thread
  * shares core 0, so that they really compete and priorities matter. */

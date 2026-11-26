@@ -73,11 +73,33 @@ void cycle_read(gait_cycle_t *c);
 void cycle_barrier_a(void);
 void cycle_barrier_b(void);
 
+/* ---- Robot state: estimator -> supervisor, monitor, main (rwlock) -------
+ * One writer at 200 Hz, several readers. The whole struct is copied in
+ * and out under the lock, so a reader never sees half of an update. The
+ * lock prefers writers: a steady flow of readers cannot starve the
+ * estimator. */
+typedef struct {
+    double time;                       /* simulated time of the sample (s) */
+    struct timespec stamp;             /* CLOCK_MONOTONIC of the sample */
+    double roll, pitch;                /* torso attitude from the IMU (rad) */
+    double gyro[3];                    /* torso angular velocity (rad/s) */
+    double q[NUM_JOINTS];              /* measured joint angles (rad) */
+    double torque[NUM_JOINTS];         /* servo torques (Nm) */
+    double foot_force[NUM_LEGS];       /* touch sensors (N), 0 = in the air */
+    int    feet_down;                  /* feet with foot_force > 0 */
+    double height;                     /* torso height: simulation ground
+                                          truth, for overlay/telemetry only */
+} robot_state_t;
+
+void robot_state_write(const robot_state_t *s);
+void robot_state_read(robot_state_t *s);
+
 /* ---- Thread health: each periodic thread -> supervisor/overlay ---------
  * One mutex per task: tasks never contend with each other. */
 enum {
     TASK_PHYSICS = 0,
     TASK_COORD,
+    TASK_ESTIMATOR,
     TASK_LEG0,                          /* TASK_LEG0 + leg, leg = 0..5 */
     TASK_COUNT = TASK_LEG0 + NUM_LEGS
 };
