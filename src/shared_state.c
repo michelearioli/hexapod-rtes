@@ -13,20 +13,29 @@
  * register by the compiler and never seen to change; it is also a data
  * race (undefined behaviour in C11). atomic_int fixes both, with no lock. */
 static atomic_int running = 1;
-static atomic_int reset_pending = 0;
+static atomic_int reset_pending[RESET_COUNT];
 
 int  shared_running(void) { return atomic_load(&running); }
 void shared_stop(void)    { atomic_store(&running, 0); }
 
-void reset_request(void)  { atomic_store(&reset_pending, 1); }
-int  reset_take(void)     { return atomic_exchange(&reset_pending, 0); }
+void reset_request(void)
+{
+    for (int i = 0; i < RESET_COUNT; i++)
+        atomic_store(&reset_pending[i], 1);
+}
 
-/* ---- Locks ------------------------------------------------------------- */
+int reset_take(int who) { return atomic_exchange(&reset_pending[who], 0); }
+
+/* ---- Locks and data -------------------------------------------------------- */
 static pthread_mutex_t sim_mutex;
 static pthread_mutex_t cmd_mutex;
+static pthread_mutex_t angle_mutex[NUM_LEGS];
 static pthread_mutex_t health_mutex[TASK_COUNT];
+static pthread_barrier_t barrier_a, barrier_b, barrier_start;
 
 static body_cmd_t    cmd;
+static double        angles[NUM_LEGS][JOINTS_PER_LEG];
+static gait_cycle_t  cycle;           /* written before A, read A..B */
 static task_health_t health[TASK_COUNT];
 
 /* Mutex with optional priority inheritance. Errors here are programming
@@ -47,9 +56,22 @@ void shared_init(void)
 {
     mutex_init(&sim_mutex, 1);     /* main (non-RT) and physics share it */
     mutex_init(&cmd_mutex, 0);
+    for (int i = 0; i < NUM_LEGS; i++)
+        mutex_init(&angle_mutex[i], 0);
     for (int i = 0; i < TASK_COUNT; i++)
         mutex_init(&health_mutex[i], 0);
+
+    /* coordinator + 6 legs meet at both barriers */
+    pthread_barrier_init(&barrier_a, NULL, 1 + NUM_LEGS);
+    pthread_barrier_init(&barrier_b, NULL, 1 + NUM_LEGS);
 }
+
+void start_barrier_init(int participants)
+{
+    pthread_barrier_init(&barrier_start, NULL, participants);
+}
+
+void start_barrier_wait(void) { pthread_barrier_wait(&barrier_start); }
 
 /* ---- Simulation ---------------------------------------------------------- */
 void sim_lock(void)   { pthread_mutex_lock(&sim_mutex); }
@@ -71,6 +93,30 @@ body_cmd_t cmd_get(void)
     return c;
 }
 
+/* ---- Desired joint angles ---------------------------------------------------- */
+void leg_angles_set(int leg, const double q[JOINTS_PER_LEG])
+{
+    pthread_mutex_lock(&angle_mutex[leg]);
+    for (int j = 0; j < JOINTS_PER_LEG; j++)
+        angles[leg][j] = q[j];
+    pthread_mutex_unlock(&angle_mutex[leg]);
+}
+
+void leg_angles_get(int leg, double q[JOINTS_PER_LEG])
+{
+    pthread_mutex_lock(&angle_mutex[leg]);
+    for (int j = 0; j < JOINTS_PER_LEG; j++)
+        q[j] = angles[leg][j];
+    pthread_mutex_unlock(&angle_mutex[leg]);
+}
+
+/* ---- Gait cycle (ordered by the barriers, no lock) -------------------------- */
+void cycle_publish(const gait_cycle_t *c) { cycle = *c; }
+void cycle_read(gait_cycle_t *c)          { *c = cycle; }
+
+void cycle_barrier_a(void) { pthread_barrier_wait(&barrier_a); }
+void cycle_barrier_b(void) { pthread_barrier_wait(&barrier_b); }
+
 /* ---- Thread health --------------------------------------------------------- */
 void health_report_job(int task, long response_ns, int missed)
 {
@@ -88,6 +134,14 @@ void health_report_skipped(int task, long periods)
 {
     pthread_mutex_lock(&health_mutex[task]);
     health[task].skipped += periods;
+    pthread_mutex_unlock(&health_mutex[task]);
+}
+
+void health_report_wait(int task, long wait_ns)
+{
+    pthread_mutex_lock(&health_mutex[task]);
+    if (wait_ns > health[task].max_wait_ns)
+        health[task].max_wait_ns = wait_ns;
     pthread_mutex_unlock(&health_mutex[task]);
 }
 

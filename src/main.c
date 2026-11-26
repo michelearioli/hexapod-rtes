@@ -2,9 +2,10 @@
  * main.c - Loads the model, creates the real-time threads, then becomes the
  * (non real-time) user interface: keyboard, rendering, overlay.
  *
- * Phase 4a: physics and locomotion control run in the physics thread
- * (1 kHz, SCHED_FIFO). main never writes mjData: it reads it under
- * sim_mutex to draw, and sends commands through shared_state.
+ * Threads (phase 4b): physics (1 kHz, own core), gait coordinator
+ * (100 Hz) and 6 legs (released by the coordinator through barriers),
+ * all SCHED_FIFO. main never writes mjData: it reads it under sim_mutex
+ * to draw, and sends commands through shared_state.
  *
  * Usage: ./hexapod [model.xml]
  * Keys:  arrows = forward/back/left/right, Q/E = turn left/right (hold),
@@ -22,6 +23,7 @@
 
 #include "common.h"
 #include "gait.h"
+#include "gait_thread.h"
 #include "kinematics.h"
 #include "physics_thread.h"
 #include "rt_utils.h"
@@ -252,13 +254,37 @@ int main(int argc, char **argv)
 
     shared_init();
     mj_forward(m, d);          /* valid derived quantities for the first frame */
-    reset_request();           /* the physics thread starts from "stand" */
+    reset_request();           /* physics and coordinator start from "stand" */
+
+    /* Desired angles start at the "stand" servo targets, so the physics
+     * has valid angles before the legs write the first ones. */
+    if (is_hexapod)
+        for (int leg = 0; leg < NUM_LEGS; leg++)
+            leg_angles_set(leg, m->key_ctrl + JOINTS_PER_LEG * leg);
+
+    /* main + physics, + coordinator and 6 legs for the hexapod */
+    start_barrier_init(2 + (is_hexapod ? 1 + NUM_LEGS : 0));
 
     physics_args_t pargs = { m, d, is_hexapod };
-    pthread_t physics;
+    pthread_t physics, coordinator, legs[NUM_LEGS];
+    static const int leg_id[NUM_LEGS] = { 0, 1, 2, 3, 4, 5 };  /* thread args */
     if (rt_thread_create(&physics, "physics", physics_thread, &pargs,
                          PRIO_PHYSICS, CPU_PHYSICS) != 0)
         return EXIT_FAILURE;
+    if (is_hexapod) {
+        if (rt_thread_create(&coordinator, "coordinator", coordinator_thread,
+                             NULL, PRIO_COORD, CPU_SHARED) != 0)
+            return EXIT_FAILURE;
+        for (int leg = 0; leg < NUM_LEGS; leg++) {
+            char name[16];
+            snprintf(name, sizeof(name), "leg%d", leg);
+            if (rt_thread_create(&legs[leg], name, leg_thread,
+                                 (void *)&leg_id[leg], PRIO_LEG, CPU_SHARED) != 0)
+                return EXIT_FAILURE;
+        }
+    }
+
+    start_barrier_wait();      /* all threads created: periods start now */
 
     /* 5. User interface loop (not real-time, paced by vsync). */
     while (!glfwWindowShouldClose(window)) {
@@ -286,21 +312,36 @@ int main(int argc, char **argv)
         glfwGetFramebufferSize(window, &viewport.width, &viewport.height);
         mjr_render(viewport, &scn, &con);
 
+        /* Health: physics, coordinator, and the worst of the 6 legs. */
         task_health_t ph = health_get(TASK_PHYSICS);
-        body_cmd_t    c  = cmd_get();
-        char info[512];
+        task_health_t co = health_get(TASK_COORD);
+        long leg_miss = 0, leg_max = 0;
+        for (int leg = 0; leg < NUM_LEGS; leg++) {
+            task_health_t lh = health_get(TASK_LEG0 + leg);
+            leg_miss += lh.misses;
+            if (lh.max_resp_ns > leg_max)
+                leg_max = lh.max_resp_ns;
+        }
+        body_cmd_t c = cmd_get();
+        char info[768];
         snprintf(info, sizeof(info),
                  "%.2f s\n%.4f m\n%d\n%.3f Nm\n"
-                 "vx %+.2f  vy %+.2f  wz %+.2f\n"
-                 "%s\n%ld jobs, %ld missed, %ld skipped\n"
-                 "last %.0f us, max %.0f us\n"
+                 "vx %+.2f  vy %+.2f  wz %+.2f\n%s\n"
+                 "%ld missed, %ld skipped, max %.0f us\n"
+                 "%ld missed, %ld skipped, max %.0f us\n"
+                 "max wait at B %.0f us\n"
+                 "%ld missed, worst max %.0f us\n"
                  "arrows move  Q/E turn  R reset  Esc quit",
                  sim_time, height, feet, tau_max, c.vx, c.vy, c.wz,
-                 rt_policy_name(), ph.cycles, ph.misses, ph.skipped,
-                 ph.last_resp_ns / 1e3, ph.max_resp_ns / 1e3);
+                 rt_policy_name(),
+                 ph.misses, ph.skipped, ph.max_resp_ns / 1e3,
+                 co.misses, co.skipped, co.max_resp_ns / 1e3,
+                 co.max_wait_ns / 1e3,
+                 leg_miss, leg_max / 1e3);
         mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport,
                     "Sim time\nHeight\nFeet down\nMax femur\n"
-                    "Command\nScheduler\nPhysics\nResponse\nKeys",
+                    "Command\nScheduler\nPhysics\nCoordinator\n\n"
+                    "Legs\nKeys",
                     info, &con);
 
         glfwSwapBuffers(window);
@@ -308,8 +349,15 @@ int main(int argc, char **argv)
     }
 
     /* 6. Stop the threads, wait for them, then free in reverse order. */
+    /* The coordinator sees running = 0, publishes stop, and it and the
+     * legs all leave right after barrier A. */
     shared_stop();
     pthread_join(physics, NULL);
+    if (is_hexapod) {
+        pthread_join(coordinator, NULL);
+        for (int leg = 0; leg < NUM_LEGS; leg++)
+            pthread_join(legs[leg], NULL);
+    }
 
     mjv_freeScene(&scn);
     mjr_freeContext(&con);

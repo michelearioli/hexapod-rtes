@@ -25,6 +25,11 @@ static void make_attr(pthread_attr_t *attr, int fifo, int prio, int cpu)
 {
     pthread_attr_init(attr);
 
+    /* Small stack: the default is 8 MB, and with mlockall the whole stack
+     * is allocated and locked at creation. Our threads need very little
+     * (MuJoCo uses its own memory arena inside mjData). */
+    pthread_attr_setstacksize(attr, RT_STACK_SIZE);
+
     cpu_set_t set;
     CPU_ZERO(&set);
     CPU_SET(cpu, &set);
@@ -94,12 +99,18 @@ void rt_period_start(rt_period_t *p, long period_ns, int task)
     p->task      = task;
 }
 
-void rt_period_job_done(rt_period_t *p)
+void rt_report_job(int task, const struct timespec *release, long deadline_ns)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    long response = timespec_diff_ns(&now, &p->release);
-    health_report_job(p->task, response, response > p->period_ns);
+    long response = timespec_diff_ns(&now, release);
+    health_report_job(task, response, response > deadline_ns);
+}
+
+void rt_period_job_done(rt_period_t *p)
+{
+    /* implicit deadline: deadline = period */
+    rt_report_job(p->task, &p->release, p->period_ns);
 }
 
 void rt_period_wait(rt_period_t *p)

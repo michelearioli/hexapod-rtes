@@ -9,10 +9,20 @@
 #ifndef SHARED_STATE_H
 #define SHARED_STATE_H
 
+#include <time.h>
+
 #include "gait.h"
 
 /* Initialize every lock. Call once in main, before creating threads. */
 void shared_init(void);
+
+/* ---- Start barrier: main + every RT thread -----------------------------
+ * Creating a thread is slow (with mlockall its whole stack is allocated
+ * and locked in RAM). Each thread waits here before starting its periodic
+ * loop, and main waits after creating the last one: all periods start
+ * together, when every thread exists. */
+void start_barrier_init(int participants);
+void start_barrier_wait(void);
 
 /* ---- Program running flag (atomic, no lock) --------------------------- */
 int  shared_running(void);
@@ -30,16 +40,46 @@ void sim_unlock(void);
 void       cmd_set(body_cmd_t cmd);
 body_cmd_t cmd_get(void);
 
-/* ---- Reset request: main -> physics (atomic, no lock) ------------------
- * Only the physics thread writes mjData, so main asks and physics does. */
-void reset_request(void);
-int  reset_take(void);      /* 1 once per request, then 0 */
+/* ---- Reset request: main -> physics and coordinator (atomics) ----------
+ * One flag per consumer: each thread resets only what it owns (physics:
+ * mjData; coordinator: the gait state) and takes its own flag. */
+enum { RESET_PHYSICS = 0, RESET_GAIT, RESET_COUNT };
+void reset_request(void);       /* sets every flag */
+int  reset_take(int who);       /* 1 once per request, then 0 */
+
+/* ---- Desired joint angles: legs -> physics, one mutex per leg ----------
+ * Each leg writes only its own 3 angles, so legs never contend. The
+ * physics thread reads the 6 legs one after the other (one lock at a
+ * time), then copies them into ctrl[] under sim_mutex. */
+void leg_angles_set(int leg, const double q[JOINTS_PER_LEG]);
+void leg_angles_get(int leg, double q[JOINTS_PER_LEG]);
+
+/* ---- Gait cycle: coordinator -> legs, two barriers, no lock ------------
+ *   coordinator: cycle_publish()  -> barrier A -> (wait) -> barrier B
+ *   legs:        barrier A -> cycle_read() -> compute -> barrier B
+ * Written only before A, read only between A and B: the barriers order
+ * the accesses (pthread_barrier_wait synchronizes memory), so no lock is
+ * needed. Barrier B stops the coordinator from rewriting the data while
+ * a slow leg is still reading it. stop = 1 tells everyone to exit right
+ * after barrier A, all at the same point. */
+typedef struct {
+    gait_state_t    gait;      /* phase and ramped command */
+    struct timespec release;   /* release of this control cycle */
+    int             stop;      /* 1: every thread exits after barrier A */
+} gait_cycle_t;
+
+void cycle_publish(const gait_cycle_t *c);
+void cycle_read(gait_cycle_t *c);
+void cycle_barrier_a(void);
+void cycle_barrier_b(void);
 
 /* ---- Thread health: each periodic thread -> supervisor/overlay ---------
  * One mutex per task: tasks never contend with each other. */
 enum {
     TASK_PHYSICS = 0,
-    TASK_COUNT
+    TASK_COORD,
+    TASK_LEG0,                          /* TASK_LEG0 + leg, leg = 0..5 */
+    TASK_COUNT = TASK_LEG0 + NUM_LEGS
 };
 
 typedef struct {
@@ -48,10 +88,12 @@ typedef struct {
     long skipped;         /* periods skipped after an overrun */
     long last_resp_ns;    /* response time of the last job */
     long max_resp_ns;     /* worst response time since start */
+    long max_wait_ns;     /* worst time blocked on a barrier */
 } task_health_t;
 
 void          health_report_job(int task, long response_ns, int missed);
 void          health_report_skipped(int task, long periods);
+void          health_report_wait(int task, long wait_ns);
 task_health_t health_get(int task);
 
 #endif /* SHARED_STATE_H */

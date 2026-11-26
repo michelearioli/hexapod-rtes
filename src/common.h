@@ -55,9 +55,12 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 
 /* SCHED_FIFO priorities: 1 (lowest) .. 99 (highest). */
 #define PRIO_PHYSICS    80
+#define PRIO_COORD      75      /* gait coordinator */
+#define PRIO_LEG        70      /* the 6 leg threads */
 
 /* CPU cores. The physics has a core of its own; every other RT thread
  * shares core 0, so that they really compete and priorities matter. */
+#define RT_STACK_SIZE   (512 * 1024)   /* bytes, per RT thread */
 #define CPU_PHYSICS     2
 #define CPU_SHARED      0
 
