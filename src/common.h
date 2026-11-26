@@ -47,7 +47,19 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 #define PHYSICS_HZ      1000    /* = 1 / MJCF timestep (checked at startup) */
 #define CONTROL_HZ      100     /* gait coordinator and legs */
 #define ESTIMATOR_HZ    200     /* sensor reading -> robot state */
+#define SUPERVISOR_HZ   50      /* fault detection, state machine */
+#define MONITOR_HZ      5       /* battery model (later: telemetry) */
 #define NSEC_PER_SEC    1000000000L
+
+/* ---- Battery and supervisor thresholds ----------------------------------- */
+/* Charge as a fraction 0..1. Drain per second = IDLE + TORQUE * sum|tau|.
+ * Standing (sum|tau| ~ 2 Nm) this is ~0.1 %/s: about 13 minutes from full
+ * to BATTERY_LOW. Fault B multiplies it by BATTERY_FAST_FACTOR (~25 s). */
+#define BATTERY_DRAIN_IDLE    0.0005   /* electronics (1/s) */
+#define BATTERY_DRAIN_TORQUE  0.0002   /* servos (1/s per Nm) */
+#define BATTERY_FAST_FACTOR   30.0     /* fault B: accelerated drain */
+#define BATTERY_LOW           0.30     /* below: DEGRADED, slower */
+#define SPEED_SCALE_DEGRADED  0.5      /* max speed factor when DEGRADED */
 
 /* ---- Real-time scheduling ------------------------------------------------ */
 /* 1: SCHED_FIFO with the priorities below. 0: SCHED_OTHER (default Linux
@@ -55,10 +67,12 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 #define USE_SCHED_FIFO  1
 
 /* SCHED_FIFO priorities: 1 (lowest) .. 99 (highest). */
+#define PRIO_SUPERVISOR 90      /* above everything: it must always react */
 #define PRIO_PHYSICS    80
 #define PRIO_COORD      75      /* gait coordinator */
 #define PRIO_LEG        70      /* the 6 leg threads */
 #define PRIO_ESTIMATOR  60
+#define PRIO_MONITOR    10
 
 /* CPU cores. The physics has a core of its own; every other RT thread
  * shares core 0, so that they really compete and priorities matter. */

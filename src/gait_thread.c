@@ -27,6 +27,19 @@
 
 #define CONTROL_PERIOD_NS (NSEC_PER_SEC / CONTROL_HZ)   /* 10 ms */
 
+/* Reduced performance decided by the supervisor: the limits shrink, the
+ * command is clamped to them. The ramp in gait_step() then slows the
+ * robot down smoothly instead of with a jump. */
+static double clampd(double v, double lim) { return v > lim ? lim : (v < -lim ? -lim : v); }
+
+static body_cmd_t limit_cmd(body_cmd_t c, double scale)
+{
+    c.vx = clampd(c.vx, scale * VX_MAX);
+    c.vy = clampd(c.vy, scale * VY_MAX);
+    c.wz = clampd(c.wz, scale * WZ_MAX);
+    return c;
+}
+
 void *coordinator_thread(void *arg)
 {
     (void)arg;
@@ -44,8 +57,12 @@ void *coordinator_thread(void *arg)
         int stop = !shared_running();
         if (reset_take(RESET_GAIT))
             gait_init(&gait);
-        if (!stop)
-            gait_step(&gait, cmd_get(), 1.0 / CONTROL_HZ);
+        if (!stop) {
+            system_state_t sys;
+            system_state_read(&sys);            /* then cmd: one lock at a time */
+            gait_step(&gait, limit_cmd(cmd_get(), sys.speed_scale),
+                      1.0 / CONTROL_HZ);
+        }
 
         /* The cycle release is the coordinator's own release: every leg
          * must finish within the same 10 ms period. */

@@ -18,7 +18,13 @@ static atomic_int reset_pending[RESET_COUNT];
 int  shared_running(void) { return atomic_load(&running); }
 void shared_stop(void)    { atomic_store(&running, 0); }
 
-void reset_request(void)
+void reset_request_faults(void)
+{
+    atomic_store(&reset_pending[RESET_SUPERVISOR], 1);
+    atomic_store(&reset_pending[RESET_BATTERY], 1);
+}
+
+void reset_request_all(void)
 {
     for (int i = 0; i < RESET_COUNT; i++)
         atomic_store(&reset_pending[i], 1);
@@ -32,8 +38,12 @@ static pthread_mutex_t cmd_mutex;
 static pthread_mutex_t angle_mutex[NUM_LEGS];
 static pthread_mutex_t health_mutex[TASK_COUNT];
 static pthread_barrier_t barrier_a, barrier_b, barrier_start;
-static pthread_rwlock_t  state_rwlock;
+static pthread_mutex_t   fault_mutex, battery_mutex;
+static pthread_rwlock_t  state_rwlock, system_rwlock;
 static robot_state_t     robot_state;
+static faults_t          faults;                    /* all zero: no fault */
+static double            battery = 1.0;             /* full */
+static system_state_t    system_state = { MODE_NORMAL, 0, 1.0 };
 
 static body_cmd_t    cmd;
 static double        angles[NUM_LEGS][JOINTS_PER_LEG];
@@ -62,6 +72,8 @@ void shared_init(void)
         mutex_init(&angle_mutex[i], 0);
     for (int i = 0; i < TASK_COUNT; i++)
         mutex_init(&health_mutex[i], 0);
+    mutex_init(&fault_mutex, 0);
+    mutex_init(&battery_mutex, 0);  /* phase 6: PI switchable here */
 
     /* glibc's rwlock prefers readers by default: with readers arriving
      * continuously the writer could wait forever. Ask for writers first. */
@@ -70,6 +82,7 @@ void shared_init(void)
     pthread_rwlockattr_setkind_np(&ra,
                                   PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
     pthread_rwlock_init(&state_rwlock, &ra);
+    pthread_rwlock_init(&system_rwlock, &ra);
     pthread_rwlockattr_destroy(&ra);
 
     /* coordinator + 6 legs meet at both barriers */
@@ -141,6 +154,59 @@ void robot_state_read(robot_state_t *s)
     pthread_rwlock_rdlock(&state_rwlock);   /* readers run in parallel */
     *s = robot_state;
     pthread_rwlock_unlock(&state_rwlock);
+}
+
+/* ---- Injected faults ---------------------------------------------------------- */
+void faults_set(const faults_t *f)
+{
+    pthread_mutex_lock(&fault_mutex);
+    faults = *f;
+    pthread_mutex_unlock(&fault_mutex);
+}
+
+faults_t faults_get(void)
+{
+    pthread_mutex_lock(&fault_mutex);
+    faults_t f = faults;
+    pthread_mutex_unlock(&fault_mutex);
+    return f;
+}
+
+/* ---- Battery ------------------------------------------------------------------ */
+void battery_set(double level)
+{
+    pthread_mutex_lock(&battery_mutex);
+    battery = level;
+    pthread_mutex_unlock(&battery_mutex);
+}
+
+double battery_get(void)
+{
+    pthread_mutex_lock(&battery_mutex);
+    double level = battery;
+    pthread_mutex_unlock(&battery_mutex);
+    return level;
+}
+
+/* ---- System state ------------------------------------------------------------- */
+void system_state_write(const system_state_t *s)
+{
+    pthread_rwlock_wrlock(&system_rwlock);
+    system_state = *s;
+    pthread_rwlock_unlock(&system_rwlock);
+}
+
+void system_state_read(system_state_t *s)
+{
+    pthread_rwlock_rdlock(&system_rwlock);
+    *s = system_state;
+    pthread_rwlock_unlock(&system_rwlock);
+}
+
+const char *sys_mode_name(sys_mode_t mode)
+{
+    static const char *name[] = { "NORMAL", "DEGRADED", "EMERGENCY", "SEATED" };
+    return ((unsigned)mode <= MODE_SEATED) ? name[mode] : "?";
 }
 
 /* ---- Thread health --------------------------------------------------------- */

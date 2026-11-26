@@ -38,7 +38,9 @@ add_executable(hexapod
   src/rt_utils.c
   src/physics_thread.c
   src/gait_thread.c
-  src/state_estimator.c)
+  src/state_estimator.c
+  src/supervisor.c
+  src/monitor.c)
 
 target_include_directories(hexapod PRIVATE "${MUJOCO_DIR}/include")
 target_link_libraries(hexapod PRIVATE locomotion "${MUJOCO_LIB}" glfw Threads::Threads m)

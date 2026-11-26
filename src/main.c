@@ -2,14 +2,15 @@
  * main.c - Loads the model, creates the real-time threads, then becomes the
  * (non real-time) user interface: keyboard, rendering, overlay.
  *
- * Threads: physics (1 kHz, own core), gait coordinator (100 Hz),
- * 6 legs (released by the coordinator through barriers) and state
- * estimator (200 Hz), all SCHED_FIFO. main never writes mjData: it reads it under sim_mutex
- * to draw, and sends commands through shared_state.
+ * Threads: supervisor (50 Hz), physics (1 kHz, own core), gait
+ * coordinator (100 Hz), 6 legs (released by the coordinator through
+ * barriers), state estimator (200 Hz) and monitor (5 Hz), all SCHED_FIFO.
+ * main never writes mjData: it reads it under sim_mutex to draw, and
+ * sends commands and injected faults through shared_state.
  *
  * Usage: ./hexapod [model.xml]
  * Keys:  arrows = forward/back/left/right, Q/E = turn left/right (hold),
- *        R = reset, Esc = quit.
+ *        B = battery fault, R = reset faults, T = restart, Esc = quit.
  * Mouse: left drag = rotate, right drag = pan, wheel = zoom.
  */
 #include <math.h>
@@ -25,10 +26,12 @@
 #include "gait.h"
 #include "gait_thread.h"
 #include "kinematics.h"
+#include "monitor.h"
 #include "physics_thread.h"
 #include "rt_utils.h"
 #include "shared_state.h"
 #include "state_estimator.h"
+#include "supervisor.h"
 
 #define DEFAULT_MODEL MODEL_DIR "/hexapod/hexapod.xml"
 #define TRACKED_BODY  "torso"
@@ -118,14 +121,20 @@ static int check_model_geometry(void)
 
 /* ---- GLFW callbacks --------------------------------------------------------- */
 
+/* Faults are injected here and only here (main is the only writer of
+ * faults_t): the threads that apply them read a copy. */
 static void on_key(GLFWwindow *w, int key, int scancode, int action, int mods)
 {
     (void)scancode; (void)mods;
     if (action != GLFW_PRESS)
         return;
+    faults_t f = faults_get();
+    const faults_t none = { 0 };
     switch (key) {
     case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
-    case GLFW_KEY_R:      reset_request();   /* done by physics */ break;
+    case GLFW_KEY_B:      f.battery_fast = 1; faults_set(&f);     break;
+    case GLFW_KEY_R:      faults_set(&none); reset_request_faults(); break;
+    case GLFW_KEY_T:      faults_set(&none); reset_request_all();    break;
     default:                                                      break;
     }
 }
@@ -249,7 +258,7 @@ int main(int argc, char **argv)
 
     shared_init();
     mj_forward(m, d);          /* valid derived quantities for the first frame */
-    reset_request();           /* physics and coordinator start from "stand" */
+    reset_request_all();       /* physics and coordinator start from "stand" */
 
     /* Desired angles start at the "stand" servo targets, so the physics
      * has valid angles before the legs write the first ones. */
@@ -257,11 +266,13 @@ int main(int argc, char **argv)
         for (int leg = 0; leg < NUM_LEGS; leg++)
             leg_angles_set(leg, m->key_ctrl + JOINTS_PER_LEG * leg);
 
-    /* main + physics, + coordinator, 6 legs and estimator for the hexapod */
-    start_barrier_init(2 + (is_hexapod ? 2 + NUM_LEGS : 0));
+    /* main + physics, + coordinator, 6 legs, estimator, supervisor and
+     * monitor for the hexapod */
+    start_barrier_init(2 + (is_hexapod ? 4 + NUM_LEGS : 0));
 
     physics_args_t pargs = { m, d, is_hexapod };
-    pthread_t physics, coordinator, estimator, legs[NUM_LEGS];
+    pthread_t physics, coordinator, estimator, supervisor, monitor;
+    pthread_t legs[NUM_LEGS];
     static const int leg_id[NUM_LEGS] = { 0, 1, 2, 3, 4, 5 };  /* thread args */
     if (rt_thread_create(&physics, "physics", physics_thread, &pargs,
                          PRIO_PHYSICS, CPU_PHYSICS) != 0)
@@ -279,6 +290,12 @@ int main(int argc, char **argv)
         }
         if (rt_thread_create(&estimator, "estimator", estimator_thread,
                              &pargs, PRIO_ESTIMATOR, CPU_SHARED) != 0)
+            return EXIT_FAILURE;
+        if (rt_thread_create(&supervisor, "supervisor", supervisor_thread,
+                             NULL, PRIO_SUPERVISOR, CPU_SHARED) != 0)
+            return EXIT_FAILURE;
+        if (rt_thread_create(&monitor, "monitor", monitor_thread,
+                             NULL, PRIO_MONITOR, CPU_SHARED) != 0)
             return EXIT_FAILURE;
     }
 
@@ -298,6 +315,10 @@ int main(int argc, char **argv)
 
         robot_state_t rs;
         robot_state_read(&rs);
+        system_state_t sys;
+        system_state_read(&sys);
+        double battery = battery_get();
+        faults_t faults = faults_get();
         double tau_max = 0.0;
         for (int leg = 0; leg < NUM_LEGS; leg++)
             tau_max = fmax(tau_max, fabs(rs.torque[JOINTS_PER_LEG * leg + JOINT_FEMUR]));
@@ -310,6 +331,8 @@ int main(int argc, char **argv)
         task_health_t ph = health_get(TASK_PHYSICS);
         task_health_t co = health_get(TASK_COORD);
         task_health_t es = health_get(TASK_ESTIMATOR);
+        task_health_t su = health_get(TASK_SUPERVISOR);
+        task_health_t mo = health_get(TASK_MONITOR);
         long leg_miss = 0, leg_max = 0;
         for (int leg = 0; leg < NUM_LEGS; leg++) {
             task_health_t lh = health_get(TASK_LEG0 + leg);
@@ -318,8 +341,9 @@ int main(int argc, char **argv)
                 leg_max = lh.max_resp_ns;
         }
         body_cmd_t c = cmd_get();
-        char info[768];
+        char info[1024];
         snprintf(info, sizeof(info),
+                 "%s%s  (speed x%.1f)\n%.1f %%%s\n"
                  "%.2f s\n%.4f m\n%d\n%.3f Nm\n"
                  "roll %+.1f deg  pitch %+.1f deg\n"
                  "vx %+.2f  vy %+.2f  wz %+.2f\n%s\n"
@@ -328,7 +352,14 @@ int main(int argc, char **argv)
                  "max wait at B %.0f us\n"
                  "%ld missed, worst max %.0f us\n"
                  "%ld missed, %ld skipped, max %.0f us\n"
-                 "arrows move  Q/E turn  R reset  Esc quit",
+                 "%ld missed, %ld skipped, max %.0f us\n"
+                 "%ld missed, %ld skipped, max %.0f us\n"
+                 "arrows move  Q/E turn  B battery  R reset faults  "
+                 "T restart  Esc quit",
+                 sys_mode_name(sys.mode),
+                 (sys.causes & CAUSE_BATTERY_LOW) ? ": battery low" : "",
+                 sys.speed_scale,
+                 battery * 100.0, faults.battery_fast ? "  (fast drain)" : "",
                  rs.time, rs.height, rs.feet_down, tau_max,
                  rs.roll * 180.0 / M_PI, rs.pitch * 180.0 / M_PI,
                  c.vx, c.vy, c.wz,
@@ -337,11 +368,14 @@ int main(int argc, char **argv)
                  co.misses, co.skipped, co.max_resp_ns / 1e3,
                  co.max_wait_ns / 1e3,
                  leg_miss, leg_max / 1e3,
-                 es.misses, es.skipped, es.max_resp_ns / 1e3);
+                 es.misses, es.skipped, es.max_resp_ns / 1e3,
+                 su.misses, su.skipped, su.max_resp_ns / 1e3,
+                 mo.misses, mo.skipped, mo.max_resp_ns / 1e3);
         mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport,
+                    "State\nBattery\n"
                     "Sim time\nHeight\nFeet down\nMax femur\nAttitude\n"
                     "Command\nScheduler\nPhysics\nCoordinator\n\n"
-                    "Legs\nEstimator\nKeys",
+                    "Legs\nEstimator\nSupervisor\nMonitor\nKeys",
                     info, &con);
 
         glfwSwapBuffers(window);
@@ -358,6 +392,8 @@ int main(int argc, char **argv)
         for (int leg = 0; leg < NUM_LEGS; leg++)
             pthread_join(legs[leg], NULL);
         pthread_join(estimator, NULL);
+        pthread_join(supervisor, NULL);
+        pthread_join(monitor, NULL);
     }
 
     mjv_freeScene(&scn);

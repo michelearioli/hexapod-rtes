@@ -40,12 +40,56 @@ void sim_unlock(void);
 void       cmd_set(body_cmd_t cmd);
 body_cmd_t cmd_get(void);
 
-/* ---- Reset request: main -> physics and coordinator (atomics) ----------
- * One flag per consumer: each thread resets only what it owns (physics:
- * mjData; coordinator: the gait state) and takes its own flag. */
-enum { RESET_PHYSICS = 0, RESET_GAIT, RESET_COUNT };
-void reset_request(void);       /* sets every flag */
+/* ---- Reset requests: main -> every owner (atomics) ----------------------
+ * One flag per consumer: each thread resets only what it owns and takes
+ * its own flag (physics: mjData; coordinator: gait state; supervisor: the
+ * state machine; monitor: the battery).
+ *   key R -> reset_request_faults(): supervisor + battery
+ *   key T -> reset_request_all():    also MuJoCo and the gait */
+enum { RESET_PHYSICS = 0, RESET_GAIT, RESET_SUPERVISOR, RESET_BATTERY,
+       RESET_COUNT };
+void reset_request_faults(void);
+void reset_request_all(void);
 int  reset_take(int who);       /* 1 once per request, then 0 */
+
+/* ---- Injected faults: main (keyboard) -> threads that apply them, mutex -
+ * main is the only writer. Each thread reads the copy and applies only
+ * what concerns it. The supervisor never reads this: it must discover
+ * the faults from the sensors. */
+typedef struct {
+    int battery_fast;      /* B: accelerated drain (applied by the monitor) */
+} faults_t;
+
+void     faults_set(const faults_t *f);
+faults_t faults_get(void);
+
+/* ---- Battery: monitor -> supervisor, main (mutex) ------------------------
+ * Charge 0..1. In phase 6 this mutex is the priority-inversion resource. */
+void   battery_set(double level);
+double battery_get(void);
+
+/* ---- System state: supervisor -> everyone (rwlock) ----------------------
+ * One writer (supervisor, 50 Hz), read by the coordinator every cycle and
+ * by main for the overlay. */
+typedef enum {
+    MODE_NORMAL = 0,       /* full performance */
+    MODE_DEGRADED,         /* keeps working, reduced performance */
+    MODE_EMERGENCY,        /* serious fault: sitting down */
+    MODE_SEATED            /* sat down: only a reset leaves this mode */
+} sys_mode_t;
+
+/* Causes detected by the supervisor (bit mask): why we are in `mode`. */
+enum { CAUSE_BATTERY_LOW = 1u << 0 };
+
+typedef struct {
+    sys_mode_t mode;
+    unsigned   causes;         /* CAUSE_* bits */
+    double     speed_scale;    /* 0..1, applied to the command limits */
+} system_state_t;
+
+void system_state_write(const system_state_t *s);
+void system_state_read(system_state_t *s);
+const char *sys_mode_name(sys_mode_t mode);
 
 /* ---- Desired joint angles: legs -> physics, one mutex per leg ----------
  * Each leg writes only its own 3 angles, so legs never contend. The
@@ -100,7 +144,9 @@ enum {
     TASK_PHYSICS = 0,
     TASK_COORD,
     TASK_ESTIMATOR,
-    TASK_LEG0,                          /* TASK_LEG0 + leg, leg = 0..5 */
+    TASK_SUPERVISOR,
+    TASK_MONITOR,
+    TASK_LEG0,                         /* TASK_LEG0 + leg, leg = 0..5 */
     TASK_COUNT = TASK_LEG0 + NUM_LEGS
 };
 

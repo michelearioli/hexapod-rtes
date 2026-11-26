@@ -1,0 +1,54 @@
+/*
+ * monitor.c - Battery model, and in phase 6 the CSV telemetry.
+ *
+ * The battery is not part of MuJoCo: it is a simple energy model fed by
+ * the servo torques measured by the estimator. More torque (walking,
+ * carrying the body on few legs) drains it faster. Fault B multiplies
+ * the drain, so a whole discharge fits in a demo.
+ *
+ * Lowest priority (10): nothing here is urgent, a battery level that is
+ * 200 ms old is still good enough for the supervisor.
+ */
+#include "monitor.h"
+
+#include <math.h>
+
+#include "common.h"
+#include "rt_utils.h"
+#include "shared_state.h"
+
+void *monitor_thread(void *arg)
+{
+    (void)arg;
+    const double dt = 1.0 / MONITOR_HZ;   /* nominal period (s) */
+    double level = 1.0;                   /* owned by this thread */
+    rt_period_t period;
+
+    start_barrier_wait();
+    rt_period_start(&period, NSEC_PER_SEC / MONITOR_HZ, TASK_MONITOR);
+
+    while (shared_running()) {
+        /* 1. Inputs, one lock at a time. */
+        robot_state_t rs;
+        robot_state_read(&rs);
+        faults_t f = faults_get();
+        if (reset_take(RESET_BATTERY))
+            level = 1.0;                  /* R/T: "battery swapped" */
+
+        /* 2. Energy model: idle drain + drain proportional to torque. */
+        double tau = 0.0;
+        for (int i = 0; i < NUM_JOINTS; i++)
+            tau += fabs(rs.torque[i]);
+        double drain = BATTERY_DRAIN_IDLE + BATTERY_DRAIN_TORQUE * tau;
+        if (f.battery_fast)
+            drain *= BATTERY_FAST_FACTOR;
+        level = fmax(0.0, level - drain * dt);
+
+        /* 3. Publish. */
+        battery_set(level);
+
+        rt_period_job_done(&period);
+        rt_period_wait(&period);
+    }
+    return NULL;
+}
