@@ -98,6 +98,20 @@ void start_barrier_init(int participants)
 
 void start_barrier_wait(void) { pthread_barrier_wait(&barrier_start); }
 
+static struct timespec start_time;   /* written before the barrier only */
+
+void start_time_set(long delay_ns)
+{
+    clock_gettime(CLOCK_MONOTONIC, &start_time);
+    start_time.tv_nsec += delay_ns;
+    while (start_time.tv_nsec >= 1000000000L) {
+        start_time.tv_nsec -= 1000000000L;
+        start_time.tv_sec++;
+    }
+}
+
+struct timespec start_time_get(void) { return start_time; }
+
 /* ---- Simulation ---------------------------------------------------------- */
 void sim_lock(void)   { pthread_mutex_lock(&sim_mutex); }
 void sim_unlock(void) { pthread_mutex_unlock(&sim_mutex); }

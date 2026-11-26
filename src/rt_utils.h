@@ -38,6 +38,15 @@ const char *rt_policy_name(void);
 int  rt_keep_cpus_awake(void);
 void rt_release_cpus(void);
 
+/* Change the priority of the calling thread (each thread manages only
+ * itself). Does nothing and returns -1 if it is not SCHED_FIFO. */
+int rt_set_my_priority(int prio);
+
+/* Busy-wait until the calling thread has used `ns` of CPU time.
+ * CLOCK_THREAD_CPUTIME_ID, not wall time: if the thread is preempted the
+ * clock stops, so the work really costs `ns` of this thread's CPU. */
+void rt_busy_cpu(long ns);
+
 /* Periodic activation of one task. */
 typedef struct {
     struct timespec release;   /* absolute release time of the current job */
@@ -45,7 +54,8 @@ typedef struct {
     int             task;      /* TASK_* id used to report health */
 } rt_period_t;
 
-/* First release = now. */
+/* First release = the common start time (start_time_get()): sleeps
+ * until then. All periodic threads release together at that instant. */
 void rt_period_start(rt_period_t *p, long period_ns, int task);
 
 /* End of the job: response time = now - release. The deadline is

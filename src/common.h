@@ -52,6 +52,7 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 #define ESTIMATOR_HZ    200     /* sensor reading -> robot state */
 #define SUPERVISOR_HZ   50      /* fault detection, state machine */
 #define MONITOR_HZ      5       /* battery model (later: telemetry) */
+#define LOAD_HZ         50      /* CPU load thread */
 #define NSEC_PER_SEC    1000000000L
 
 /* ---- Battery and supervisor thresholds ----------------------------------- */
@@ -69,12 +70,13 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 
 /* ---- Push (fault P) and its detection ------------------------------------ */
 /* A shove from the side and from above: lateral force + roll torque.
- * The legs are stiff, so the body only rolls if the total moment about
- * the line of the feet on the far side lifts the near side:
- *   needed ~ m g * 0.22 m ~ 3.3 Nm
- *   applied = FORCE * 0.11 m (height) + TORQUE ~ 4.1 Nm
- * The body tilts ~15 deg and lands back: far from tipping over (the
- * kinetic energy is ~10x smaller than what it takes to tip).
+ * The legs are stiff: the body only rolls if the moment about the line of
+ * the far feet lifts the near side. That line depends on the support:
+ *   6 feet (standing):  ~ m g * 0.22 m  ~ 3.3 Nm
+ *   3 feet (tripod):    ~ m g * 0.125 m ~ 1.9 Nm
+ * Applied: FORCE * 0.11 m (height) + TORQUE ~ 4.1 Nm: one push tilts the
+ * robot and it lands back. Several pushes in a row add up and can flip it
+ * over, as they would on a real robot.
  * FORCE stays below the foot friction limit (mu m g ~ 15 N). */
 #define PUSH_FORCE      10.0    /* N, along the body y axis */
 #define PUSH_TORQUE     3.0     /* Nm, rolls the body the same way */
@@ -88,6 +90,15 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 #define ATT_CALM        0.087   /* rad (5 deg): roll and pitch below */
 #define CALM_TIME       1.0     /* s of calm before walking again */
 
+/* ---- CPU overload (fault L) and its detection ---------------------------- */
+/* The load thread burns LOAD_BUSY of its own CPU time every period, at
+ * PRIO_LOAD; with fault L it raises itself to PRIO_LOAD_HIGH: above the
+ * coordinator and the legs, below the physics and the supervisor. */
+#define LOAD_BUSY_NS      (14 * 1000000L)  /* 14 ms of CPU every 20 ms */
+#define OVERLOAD_CYCLES   5      /* supervisor cycles in a row with new
+                                    control deadline misses -> overload */
+#define OVERLOAD_CLEAR    1.0    /* s without misses -> overload over */
+
 /* ---- Real-time scheduling ------------------------------------------------ */
 /* 1: SCHED_FIFO with the priorities below. 0: SCHED_OTHER (default Linux
  * scheduler), used to compare the two in the experiments. */
@@ -99,6 +110,8 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 #define PRIO_COORD      75      /* gait coordinator */
 #define PRIO_LEG        70      /* the 6 leg threads */
 #define PRIO_ESTIMATOR  60
+#define PRIO_LOAD       40      /* CPU load, normal */
+#define PRIO_LOAD_HIGH  78      /* CPU load during fault L */
 #define PRIO_MONITOR    10
 
 /* CPU cores. The physics has a core of its own; every other RT thread

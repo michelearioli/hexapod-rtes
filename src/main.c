@@ -4,13 +4,15 @@
  *
  * Threads: supervisor (50 Hz), physics (1 kHz, own core), gait
  * coordinator (100 Hz), 6 legs (released by the coordinator through
- * barriers), state estimator (200 Hz) and monitor (5 Hz), all SCHED_FIFO.
+ * barriers), state estimator (200 Hz), CPU load (50 Hz) and monitor
+ * (5 Hz), all SCHED_FIFO.
  * main never writes mjData: it reads it under sim_mutex to draw, and
  * sends commands and injected faults through shared_state.
  *
  * Usage: ./hexapod [model.xml]
  * Keys:  arrows = forward/back/left/right, Q/E = turn left/right (hold),
- *        B = battery fault, P = push, R = reset faults, T = restart,
+ *        B = battery fault, P = push, L = CPU overload,
+ *        R = reset faults, T = restart,
  *        Esc = quit.
  * Mouse: left drag = rotate, right drag = pan, wheel = zoom.
  */
@@ -24,6 +26,7 @@
 #include <mujoco/mujoco.h>
 
 #include "common.h"
+#include "cpu_load_thread.h"
 #include "gait.h"
 #include "gait_thread.h"
 #include "kinematics.h"
@@ -131,6 +134,7 @@ static void cause_text(unsigned causes, char *buf, size_t size)
         { CAUSE_BATTERY_CRITICAL, "battery critical" },
         { CAUSE_BATTERY_LOW,      "battery low" },
         { CAUSE_PUSH,             "push" },
+        { CAUSE_OVERLOAD,         "CPU overload" },
     };
     size_t len = 0;
     buf[0] = '\0';
@@ -165,6 +169,7 @@ static void on_key(GLFWwindow *w, int key, int scancode, int action, int mods)
     case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(w, GLFW_TRUE); break;
     case GLFW_KEY_B:      f.battery_fast = 1; faults_set(&f);     break;
     case GLFW_KEY_P:      f.push_count++;     faults_set(&f);     break;
+    case GLFW_KEY_L:      f.cpu_overload = 1; faults_set(&f);     break;
     case GLFW_KEY_R:      faults_set(&cleared); reset_request_faults(); break;
     case GLFW_KEY_T:      faults_set(&cleared); reset_request_all();    break;
     default:                                                      break;
@@ -303,11 +308,11 @@ int main(int argc, char **argv)
             leg_angles_set(leg, m->key_ctrl + JOINTS_PER_LEG * leg);
 
     /* main + physics, + coordinator, 6 legs, estimator, supervisor and
-     * monitor for the hexapod */
-    start_barrier_init(2 + (is_hexapod ? 4 + NUM_LEGS : 0));
+     * monitor, CPU load for the hexapod */
+    start_barrier_init(2 + (is_hexapod ? 5 + NUM_LEGS : 0));
 
     physics_args_t pargs = { m, d, is_hexapod };
-    pthread_t physics, coordinator, estimator, supervisor, monitor;
+    pthread_t physics, coordinator, estimator, supervisor, monitor, load;
     pthread_t legs[NUM_LEGS];
     static const int leg_id[NUM_LEGS] = { 0, 1, 2, 3, 4, 5 };  /* thread args */
     if (rt_thread_create(&physics, "physics", physics_thread, &pargs,
@@ -330,12 +335,18 @@ int main(int argc, char **argv)
         if (rt_thread_create(&supervisor, "supervisor", supervisor_thread,
                              NULL, PRIO_SUPERVISOR, CPU_SHARED) != 0)
             return EXIT_FAILURE;
+        if (rt_thread_create(&load, "cpu_load", cpu_load_thread,
+                             NULL, PRIO_LOAD, CPU_SHARED) != 0)
+            return EXIT_FAILURE;
         if (rt_thread_create(&monitor, "monitor", monitor_thread,
                              NULL, PRIO_MONITOR, CPU_SHARED) != 0)
             return EXIT_FAILURE;
     }
 
-    start_barrier_wait();      /* all threads created: periods start now */
+    /* All threads created. First release in 10 ms, the same for all:
+     * enough for every thread to leave the barrier and go to sleep. */
+    start_time_set(10 * 1000000L);
+    start_barrier_wait();
 
     /* 5. User interface loop (not real-time, paced by vsync). */
     while (!glfwWindowShouldClose(window)) {
@@ -381,6 +392,7 @@ int main(int argc, char **argv)
         task_health_t es = health_get(TASK_ESTIMATOR);
         task_health_t su = health_get(TASK_SUPERVISOR);
         task_health_t mo = health_get(TASK_MONITOR);
+        task_health_t lo = health_get(TASK_LOAD);
         long leg_miss = 0, leg_max = 0;
         for (int leg = 0; leg < NUM_LEGS; leg++) {
             task_health_t lh = health_get(TASK_LEG0 + leg);
@@ -404,7 +416,9 @@ int main(int argc, char **argv)
                  "%ld missed, %ld skipped, max %.0f us\n"
                  "%ld missed, %ld skipped, max %.0f us\n"
                  "%ld missed, %ld skipped, max %.0f us\n"
-                 "arrows move  Q/E turn  B battery  P push  R reset faults  "
+                 "%s, %ld missed, %ld skipped, max %.0f us\n"
+                 "arrows move  Q/E turn  B battery  P push  L overload  "
+                 "R reset faults  "
                  "T restart  Esc quit",
                  sys_mode_name(sys.mode), causes,
                  sys.speed_scale, sys.sit ? ", sit" : "",
@@ -422,12 +436,14 @@ int main(int argc, char **argv)
                  leg_miss, leg_max / 1e3,
                  es.misses, es.skipped, es.max_resp_ns / 1e3,
                  su.misses, su.skipped, su.max_resp_ns / 1e3,
-                 mo.misses, mo.skipped, mo.max_resp_ns / 1e3);
+                 mo.misses, mo.skipped, mo.max_resp_ns / 1e3,
+                 faults.cpu_overload ? "prio 78" : "prio 40",
+                 lo.misses, lo.skipped, lo.max_resp_ns / 1e3);
         mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport,
                     "State\nBattery\n"
                     "Sim time\nHeight\nFeet down\nMax femur\nAttitude\n"
                     "Command\nScheduler\nPhysics\nCoordinator\n\n"
-                    "Legs\nEstimator\nSupervisor\nMonitor\nKeys",
+                    "Legs\nEstimator\nSupervisor\nMonitor\nCPU load\nKeys",
                     info, &con);
 
         glfwSwapBuffers(window);
@@ -446,6 +462,7 @@ int main(int argc, char **argv)
         pthread_join(estimator, NULL);
         pthread_join(supervisor, NULL);
         pthread_join(monitor, NULL);
+        pthread_join(load, NULL);
     }
 
     mjv_freeScene(&scn);

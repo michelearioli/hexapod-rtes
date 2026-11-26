@@ -14,10 +14,13 @@
  *
  *   NORMAL <--> DEGRADED --> EMERGENCY --> SEATED --(reset)--> NORMAL
  *
- * Up to phase 5c:
+ * Up to phase 5d:
  *   battery < 30 %  -> DEGRADED (half speed)
  *   gyro spike      -> DEGRADED, stop on the spot; walk again after
  *                      CALM_TIME of calm gyro and level attitude
+ *   control loop missing deadlines in a row -> DEGRADED, stop on the
+ *                      spot; walk again after OVERLOAD_CLEAR without
+ *                      misses
  *   battery < 10 %  -> EMERGENCY: stop, sit down; when the measured leg
  *                      height says it is down -> SEATED, servos off.
  */
@@ -31,7 +34,7 @@
 
 /* Which causes lead to which mode. */
 #define EMERGENCY_CAUSES (CAUSE_BATTERY_CRITICAL)
-#define DEGRADED_CAUSES  (CAUSE_BATTERY_LOW | CAUSE_PUSH)
+#define DEGRADED_CAUSES  (CAUSE_BATTERY_LOW | CAUSE_PUSH | CAUSE_OVERLOAD)
 
 /* Push detector, with memory: a spike switches it on; it switches off
  * only after CALM_TIME of calm in a row (gyro low AND body level).
@@ -92,13 +95,59 @@ static sys_mode_t next_mode(sys_mode_t mode, unsigned causes, int seated)
     }
 }
 
+/* Overload detector, on the health of the control loop (coordinator and
+ * legs). One late cycle is not a fault (a cache miss, an interrupt):
+ * only OVERLOAD_CYCLES supervisor periods IN A ROW with new misses are.
+ * It clears after OVERLOAD_CLEAR without any new miss. */
+typedef struct {
+    long last;          /* control misses counted at the previous cycle */
+    int  bad_cycles;    /* consecutive cycles with new misses */
+    int  ok_cycles;     /* consecutive cycles without */
+    int  active;
+} overload_detector_t;
+
+/* Deadline problems of the control loop so far: missed jobs, and
+ * periods the coordinator had to skip after an overrun. */
+static long control_misses(void)
+{
+    task_health_t h = health_get(TASK_COORD);
+    long n = h.misses + h.skipped;
+    for (int leg = 0; leg < NUM_LEGS; leg++)
+        n += health_get(TASK_LEG0 + leg).misses;   /* one lock at a time */
+    return n;
+}
+
+static void overload_reset(overload_detector_t *o)
+{
+    *o = (overload_detector_t){ control_misses(), 0, 0, 0 };
+}
+
+static int detect_overload(overload_detector_t *o)
+{
+    const int clear_needed = (int)(OVERLOAD_CLEAR * SUPERVISOR_HZ);
+    long now = control_misses();
+    if (now > o->last) {
+        o->bad_cycles++;
+        o->ok_cycles = 0;
+    } else {
+        o->bad_cycles = 0;
+        o->ok_cycles++;
+    }
+    o->last = now;
+    if (o->bad_cycles >= OVERLOAD_CYCLES)
+        o->active = 1;
+    else if (o->active && o->ok_cycles >= clear_needed)
+        o->active = 0;
+    return o->active;
+}
+
 /* DEGRADED means different things depending on the cause: the most
  * restrictive one wins. */
 static double speed_scale(sys_mode_t mode, unsigned causes)
 {
     if (mode == MODE_EMERGENCY || mode == MODE_SEATED)
         return 0.0;                       /* no walking */
-    if (causes & CAUSE_PUSH)
+    if (causes & (CAUSE_PUSH | CAUSE_OVERLOAD))
         return 0.0;                       /* stop on the spot */
     if (causes & CAUSE_BATTERY_LOW)
         return SPEED_SCALE_DEGRADED;
@@ -110,9 +159,11 @@ void *supervisor_thread(void *arg)
     (void)arg;
     system_state_t sys = { MODE_NORMAL, 0, 1.0, 0, 0 };  /* owned here */
     push_detector_t push = { 0, 0 };
+    overload_detector_t overload;
     rt_period_t period;
 
     start_barrier_wait();
+    overload_reset(&overload);
     rt_period_start(&period, NSEC_PER_SEC / SUPERVISOR_HZ, TASK_SUPERVISOR);
 
     while (shared_running()) {
@@ -120,6 +171,7 @@ void *supervisor_thread(void *arg)
         if (reset_take(RESET_SUPERVISOR)) {
             sys.mode = MODE_NORMAL;
             push     = (push_detector_t){ 0, 0 };
+            overload_reset(&overload);    /* old misses do not count */
         }
         /* Read the flag BEFORE the level: if the monitor has already
          * acknowledged the reset, the level read afterwards is the new one.
@@ -135,6 +187,8 @@ void *supervisor_thread(void *arg)
         sys.causes      = detect(battery, battery_valid);
         if (detect_push(&push, &rs))
             sys.causes |= CAUSE_PUSH;
+        if (detect_overload(&overload))
+            sys.causes |= CAUSE_OVERLOAD;
         sys.mode        = next_mode(sys.mode, sys.causes, seated);
 
         /* Commands for the other threads. Servos off only for an empty

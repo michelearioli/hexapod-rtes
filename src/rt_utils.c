@@ -23,6 +23,26 @@ const char *rt_policy_name(void)
     return policy_name;
 }
 
+int rt_set_my_priority(int prio)
+{
+    int policy;
+    struct sched_param sp;
+    pthread_getschedparam(pthread_self(), &policy, &sp);
+    if (policy != SCHED_FIFO)
+        return -1;
+    sp.sched_priority = prio;
+    return pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+}
+
+void rt_busy_cpu(long ns)
+{
+    struct timespec start, now;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &start);
+    do
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+    while (timespec_diff_ns(&now, &start) < ns);
+}
+
 /* PM QoS request: valid while this file descriptor stays open. */
 static int cpu_latency_fd = -1;
 
@@ -125,9 +145,12 @@ long timespec_diff_ns(const struct timespec *a, const struct timespec *b)
 
 void rt_period_start(rt_period_t *p, long period_ns, int task)
 {
-    clock_gettime(CLOCK_MONOTONIC, &p->release);
+    p->release   = start_time_get();      /* same instant for everyone */
     p->period_ns = period_ns;
     p->task      = task;
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &p->release, NULL)
+           == EINTR)
+        ;
 }
 
 void rt_report_job(int task, const struct timespec *release, long deadline_ns)

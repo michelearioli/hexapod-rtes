@@ -24,6 +24,14 @@ void shared_init(void);
 void start_barrier_init(int participants);
 void start_barrier_wait(void);
 
+/* Common time origin of every periodic thread. main sets it (a little in
+ * the future) right before its start_barrier_wait(); the threads read it
+ * after the barrier, which orders the accesses. Every thread then has its
+ * first release at this same instant: synchronous release, the worst
+ * case (critical instant) of the response time analysis. */
+void            start_time_set(long delay_ns);
+struct timespec start_time_get(void);
+
 /* ---- Program running flag (atomic, no lock) --------------------------- */
 int  shared_running(void);
 void shared_stop(void);
@@ -59,6 +67,8 @@ int  reset_pending(int who);    /* look without taking */
  * the faults from the sensors. */
 typedef struct {
     int battery_fast;      /* B: accelerated drain (applied by the monitor) */
+    int cpu_overload;      /* L: load thread at high priority (applied by
+                              the load thread itself) */
     unsigned push_count;   /* P: number of pushes requested (physics). An
                               event counter, not a state: the physics
                               compares it with the last value it saw, so
@@ -87,7 +97,8 @@ typedef enum {
 enum {
     CAUSE_BATTERY_LOW      = 1u << 0,
     CAUSE_BATTERY_CRITICAL = 1u << 1,
-    CAUSE_PUSH             = 1u << 2
+    CAUSE_PUSH             = 1u << 2,
+    CAUSE_OVERLOAD         = 1u << 3
 };
 
 /* Commands for the other threads, not only the mode: each consumer does
@@ -163,6 +174,7 @@ enum {
     TASK_ESTIMATOR,
     TASK_SUPERVISOR,
     TASK_MONITOR,
+    TASK_LOAD,
     TASK_LEG0,                         /* TASK_LEG0 + leg, leg = 0..5 */
     TASK_COUNT = TASK_LEG0 + NUM_LEGS
 };
