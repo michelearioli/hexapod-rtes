@@ -1,5 +1,5 @@
 /*
- * monitor.h - 5 Hz, lowest priority: battery model (phase 6: telemetry).
+ * monitor.h - 5 Hz, lowest priority: battery model.
  */
 #ifndef MONITOR_H
 #define MONITOR_H

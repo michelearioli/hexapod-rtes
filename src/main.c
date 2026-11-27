@@ -306,7 +306,7 @@ int main(int argc, char **argv)
 
         /* Overlay, three lines: what the supervisor decided, the battery,
          * and the health of the control loop (coordinator + 6 legs). The
-         * detail of every task goes to the CSV telemetry, not here. */
+         * detail of every task is printed at exit. */
         system_state_t sys;
         system_state_read(&sys);
         char causes[96];
