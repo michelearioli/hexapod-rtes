@@ -90,6 +90,29 @@ static void cause_text(unsigned causes, unsigned broken_legs,
             len += snprintf(buf + len, size - len, " %d", leg);
 }
 
+/* At exit: the health of every task, for the experiments (the overlay
+ * only shows the control loop). Wait = on a barrier (coordinator), on
+ * sim_mutex (physics) or on the battery mutex (supervisor). */
+static void print_health_summary(void)
+{
+    static const char *name[TASK_COUNT] = {
+        [TASK_PHYSICS] = "physics",       [TASK_COORD] = "coordinator",
+        [TASK_ESTIMATOR] = "estimator",   [TASK_SUPERVISOR] = "supervisor",
+        [TASK_MONITOR] = "monitor",       [TASK_LOAD] = "cpu_load",
+        [TASK_LEG0] = "leg0", "leg1", "leg2", "leg3", "leg4", "leg5",
+    };
+    printf("\n%s, priority inheritance %s\n", rt_policy_name(),
+           USE_PRIORITY_INHERITANCE ? "on" : "off");
+    printf("%-12s %8s %7s %7s %10s %10s %10s\n", "task", "jobs", "missed",
+           "skipped", "max resp", "max wait", "max lat");
+    for (int t = 0; t < TASK_COUNT; t++) {
+        task_health_t h = health_get(t);
+        printf("%-12s %8ld %7ld %7ld %8.0f us %7.0f us %7.0f us\n", name[t],
+               h.cycles, h.misses, h.skipped, h.max_resp_ns / 1e3,
+               h.max_wait_ns / 1e3, h.max_latency_ns / 1e3);
+    }
+}
+
 /* ---- GLFW callbacks --------------------------------------------------------- */
 
 /* Faults are injected here and only here (main is the only writer of
@@ -327,6 +350,7 @@ int main(int argc, char **argv)
         pthread_join(monitor, NULL);
         pthread_join(load, NULL);
     }
+    print_health_summary();
 
     mjv_freeScene(&scn);
     mjr_freeContext(&con);

@@ -192,7 +192,13 @@ void *supervisor_thread(void *arg)
          * Otherwise right after R the old empty battery would bring the
          * robot straight back to EMERGENCY. */
         int battery_valid = !reset_pending(RESET_BATTERY);
+        /* Time blocked on the battery mutex: the priority-inversion
+         * measurement (held by the monitor, prio 10). */
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
         double battery    = battery_get();
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        health_report_wait(TASK_SUPERVISOR, timespec_diff_ns(&t1, &t0));
         robot_state_t rs;
         robot_state_read(&rs);
 

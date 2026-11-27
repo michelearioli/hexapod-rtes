@@ -92,6 +92,22 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
  * scheduler), used to compare the two in the experiments. */
 #define USE_SCHED_FIFO  1
 
+/* ---- Priority inversion experiment --------------------------------------- */
+/* 1: the battery mutex uses PTHREAD_PRIO_INHERIT. 0: plain mutex.
+ * The monitor (prio 10) holds it for MONITOR_HOLD_NS of its own CPU time;
+ * the load (prio 40, 14 ms every 20) preempts it; the supervisor (prio 90)
+ * needs the same mutex every 20 ms. Timeline (synchronous release, core 0):
+ *   0..15 ms  load runs; 15..20 monitor takes the lock, gets ~5 ms of CPU
+ *   20 ms     supervisor blocks on the lock, ~7 ms of the hold left
+ *   with PI:    monitor runs at 90, frees it   -> wait ~7 ms  < 20 ms
+ *   without PI: load 20..35, monitor 35..40, load 40..55, monitor frees it
+ *                                              -> wait ~35 ms > 20 ms
+ * The hold must be longer than two free gaps of ~5 ms, or without PI the
+ * monitor would finish before the second load burst and the supervisor
+ * would not miss its deadline. */
+#define USE_PRIORITY_INHERITANCE 1
+#define MONITOR_HOLD_NS          (12 * 1000000L)
+
 /* SCHED_FIFO priorities: 1 (lowest) .. 99 (highest). */
 #define PRIO_SUPERVISOR 90      /* above everything: it must always react */
 #define PRIO_PHYSICS    80

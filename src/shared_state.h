@@ -76,8 +76,11 @@ void     faults_set(const faults_t *f);
 faults_t faults_get(void);
 
 /* ---- Battery: monitor -> supervisor, main (mutex) ------------------------
- * Charge 0..1. In phase 6 this mutex is the priority-inversion resource. */
-void   battery_set(double level);
+ * Charge 0..1. This mutex is the priority-inversion resource: the monitor
+ * keeps it for hold_ns of CPU time (a slow update, e.g. a fuel gauge read
+ * over a slow bus), with PTHREAD_PRIO_INHERIT if USE_PRIORITY_INHERITANCE.
+ * battery_get() is what the supervisor waits on. */
+void   battery_set(double level, long hold_ns);
 double battery_get(void);
 
 /* ---- System state: supervisor -> everyone (rwlock) ----------------------

@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "rt_utils.h"
+
 /* ---- Flags: atomics -----------------------------------------------------
  * A plain int read in a loop by another thread may be cached in a
  * register by the compiler and never seen to change; it is also a data
@@ -74,7 +76,7 @@ void shared_init(void)
     for (int i = 0; i < TASK_COUNT; i++)
         mutex_init(&health_mutex[i], 0);
     mutex_init(&fault_mutex, 0);
-    mutex_init(&battery_mutex, 0);  /* phase 6: PI switchable here */
+    mutex_init(&battery_mutex, USE_PRIORITY_INHERITANCE);
 
     /* glibc's rwlock prefers readers by default: with readers arriving
      * continuously the writer could wait forever. Ask for writers first. */
@@ -188,9 +190,10 @@ faults_t faults_get(void)
 }
 
 /* ---- Battery ------------------------------------------------------------------ */
-void battery_set(double level)
+void battery_set(double level, long hold_ns)
 {
     pthread_mutex_lock(&battery_mutex);
+    rt_busy_cpu(hold_ns);           /* the long critical section */
     battery = level;
     pthread_mutex_unlock(&battery_mutex);
 }

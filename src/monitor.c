@@ -8,6 +8,9 @@
  *
  * Lowest priority (10): nothing here is urgent, a battery level that is
  * 200 ms old is still good enough for the supervisor.
+ *
+ * Priority inversion: publishing the level is a slow operation that keeps
+ * the battery mutex for MONITOR_HOLD_NS of CPU time (see common.h).
  */
 #include "monitor.h"
 
@@ -37,7 +40,7 @@ void *monitor_thread(void *arg)
          * the published level is old and ignores it (see supervisor.c). */
         if (reset_pending(RESET_BATTERY)) {
             level = 1.0;
-            battery_set(level);
+            battery_set(level, 0);        /* fast: no inversion here */
             reset_take(RESET_BATTERY);
         }
 
@@ -50,8 +53,8 @@ void *monitor_thread(void *arg)
             drain *= BATTERY_FAST_FACTOR;
         level = fmax(0.0, level - drain * dt);
 
-        /* 3. Publish. */
-        battery_set(level);
+        /* 3. Publish: the long critical section. */
+        battery_set(level, MONITOR_HOLD_NS);
 
         rt_period_job_done(&period);
         rt_period_wait(&period);
