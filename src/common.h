@@ -21,7 +21,7 @@
 enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 
 /* Joint limits (rad): same values as the joint "range" in the MJCF.
- * Both copies are checked against each other at startup (main.c). */
+ * Both copies are checked against each other by tests/test_model.c. */
 #define COXA_MIN   (-0.785)
 #define COXA_MAX     0.785
 #define FEMUR_MIN  (-1.0)
@@ -51,7 +51,7 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 #define CONTROL_HZ      100     /* gait coordinator and legs */
 #define ESTIMATOR_HZ    200     /* sensor reading -> robot state */
 #define SUPERVISOR_HZ   50      /* fault detection, state machine */
-#define MONITOR_HZ      5       /* battery model (later: telemetry) */
+#define MONITOR_HZ      5       /* battery model */
 #define LOAD_HZ         50      /* CPU load thread */
 #define NSEC_PER_SEC    1000000000L
 
