@@ -61,3 +61,11 @@ add_test(NAME kinematics COMMAND test_kinematics)
 add_executable(test_gait tests/test_gait.c)
 target_link_libraries(test_gait PRIVATE locomotion)
 add_test(NAME gait COMMAND test_gait)
+
+# Model vs common.h: needs MuJoCo to load hexapod.xml.
+add_executable(test_model tests/test_model.c)
+target_include_directories(test_model PRIVATE "${MUJOCO_DIR}/include")
+target_link_libraries(test_model PRIVATE locomotion "${MUJOCO_LIB}" m)
+target_compile_definitions(test_model PRIVATE MODEL_DIR="${CMAKE_SOURCE_DIR}/models")
+set_target_properties(test_model PROPERTIES BUILD_RPATH "${MUJOCO_DIR}/lib")
+add_test(NAME model COMMAND test_model)
