@@ -217,8 +217,6 @@ int main(int argc, char **argv)
      *    it for an unbounded time. Needs the memlock limit (see README). */
     if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0)
         perror("WARNING: mlockall");
-    if (rt_keep_cpus_awake() == 0)
-        printf("CPU idle states limited (/dev/cpu_dma_latency = 0)\n");
 
     shared_init();
     mj_forward(m, d);          /* valid derived quantities for the first frame */
@@ -332,7 +330,6 @@ int main(int argc, char **argv)
 
     mjv_freeScene(&scn);
     mjr_freeContext(&con);
-    rt_release_cpus();
     mj_deleteData(d_draw);
     mj_deleteModel(m_draw);
     mj_deleteData(d);

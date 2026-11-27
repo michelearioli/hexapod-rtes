@@ -29,14 +29,6 @@ int rt_thread_create(pthread_t *thread, const char *name,
 /* "SCHED_FIFO" or "SCHED_OTHER": what the threads actually got. */
 const char *rt_policy_name(void);
 
-/* Keep every CPU out of deep idle states (C-states) until
- * rt_release_cpus(). An idle core that sleeps deeply needs hundreds of
- * microseconds to wake up: release latency that would add to every
- * response time. Uses the kernel PM QoS interface /dev/cpu_dma_latency
- * (the request holds while the file stays open), like cyclictest.
- * Returns 0, or -1 with a warning if the file cannot be written. */
-int  rt_keep_cpus_awake(void);
-void rt_release_cpus(void);
 
 /* Change the priority of the calling thread (each thread manages only
  * itself). Does nothing and returns -1 if it is not SCHED_FIFO. */

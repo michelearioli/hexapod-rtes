@@ -4,12 +4,9 @@
 #include "rt_utils.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <sched.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "common.h"
 #include "shared_state.h"
@@ -41,34 +38,6 @@ void rt_busy_cpu(long ns)
     do
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
     while (timespec_diff_ns(&now, &start) < ns);
-}
-
-/* PM QoS request: valid while this file descriptor stays open. */
-static int cpu_latency_fd = -1;
-
-int rt_keep_cpus_awake(void)
-{
-    int fd = open("/dev/cpu_dma_latency", O_WRONLY);
-    if (fd < 0) {
-        perror("WARNING: /dev/cpu_dma_latency (see README)");
-        return -1;
-    }
-    int32_t max_latency_us = 0;       /* 0: no deep idle state at all */
-    if (write(fd, &max_latency_us, sizeof(max_latency_us)) !=
-        (ssize_t)sizeof(max_latency_us)) {
-        perror("WARNING: /dev/cpu_dma_latency write");
-        close(fd);
-        return -1;
-    }
-    cpu_latency_fd = fd;
-    return 0;
-}
-
-void rt_release_cpus(void)
-{
-    if (cpu_latency_fd >= 0)
-        close(cpu_latency_fd);        /* idle states allowed again */
-    cpu_latency_fd = -1;
 }
 
 /* Thread attributes: CPU core always, SCHED_FIFO priority if requested. */
