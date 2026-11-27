@@ -208,5 +208,6 @@ void          health_report_skipped(int task, long periods);
 void          health_report_wait(int task, long wait_ns);
 void          health_report_latency(int task, long latency_ns);
 task_health_t health_get(int task);
+const char   *task_name(int task);      /* "physics", "leg3", ... */
 
 #endif /* SHARED_STATE_H */

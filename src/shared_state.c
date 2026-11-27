@@ -263,6 +263,17 @@ void health_report_latency(int task, long latency_ns)
     pthread_mutex_unlock(&health_mutex[task]);
 }
 
+const char *task_name(int task)
+{
+    static const char *name[TASK_COUNT] = {
+        [TASK_PHYSICS] = "physics",       [TASK_COORD] = "coordinator",
+        [TASK_ESTIMATOR] = "estimator",   [TASK_SUPERVISOR] = "supervisor",
+        [TASK_MONITOR] = "monitor",       [TASK_LOAD] = "cpu_load",
+        [TASK_LEG0] = "leg0", "leg1", "leg2", "leg3", "leg4", "leg5",
+    };
+    return (task >= 0 && task < TASK_COUNT) ? name[task] : "?";
+}
+
 task_health_t health_get(int task)
 {
     pthread_mutex_lock(&health_mutex[task]);

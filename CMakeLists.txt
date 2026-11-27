@@ -46,7 +46,8 @@ add_executable(hexapod
 target_include_directories(hexapod PRIVATE "${MUJOCO_DIR}/include")
 target_link_libraries(hexapod PRIVATE locomotion "${MUJOCO_LIB}" glfw Threads::Threads m)
 
-target_compile_definitions(hexapod PRIVATE MODEL_DIR="${CMAKE_SOURCE_DIR}/models")
+target_compile_definitions(hexapod PRIVATE MODEL_DIR="${CMAKE_SOURCE_DIR}/models"
+                                           LOG_DIR="${CMAKE_SOURCE_DIR}/logs")
 
 # libmujoco.so is not in a system path: embed its directory in the binary
 # (RPATH) so it runs without setting LD_LIBRARY_PATH.
