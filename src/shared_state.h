@@ -159,8 +159,6 @@ typedef struct {
     int    feet_down;                  /* feet with foot_force > 0 */
     double leg_height[NUM_LEGS];       /* hip above each foot, from the
                                           measured angles + FK (m) */
-    double height;                     /* torso height: simulation ground
-                                          truth, for telemetry only */
 } robot_state_t;
 
 void robot_state_write(const robot_state_t *s);

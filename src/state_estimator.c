@@ -27,7 +27,6 @@
 static int adr_quat, adr_gyro;
 static int adr_q[NUM_JOINTS];
 static int adr_touch[NUM_LEGS];
-static int torso_id;
 
 static int sensor_adr(const mjModel *m, const char *name)
 {
@@ -55,8 +54,6 @@ int estimator_init(const mjModel *m)
         snprintf(name, sizeof(name), "leg%d_touch", leg);
         bad |= (adr_touch[leg] = sensor_adr(m, name)) < 0;
     }
-    torso_id = mj_name2id(m, mjOBJ_BODY, "torso");
-    bad |= torso_id < 0;
     return bad ? -1 : 0;
 }
 
@@ -94,7 +91,6 @@ void *estimator_thread(void *arg)
         }
         for (int leg = 0; leg < NUM_LEGS; leg++)
             s.foot_force[leg] = d->sensordata[adr_touch[leg]];
-        s.height = d->xpos[3 * torso_id + 2];
         sim_unlock();
 
         /* 2. Compute outside the lock. */
