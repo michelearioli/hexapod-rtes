@@ -12,6 +12,7 @@
  * Usage: ./hexapod [model.xml]
  * Keys:  arrows = forward/back/left/right, Q/E = turn left/right (hold),
  *        B = battery fault, P = push, L = CPU overload,
+ *        1-6 = break leg 0-5,
  *        R = reset faults, T = restart,
  *        Esc = quit.
  * Mouse: left drag = rotate, right drag = pan, wheel = zoom.
@@ -128,13 +129,15 @@ static int check_model_geometry(void)
 }
 
 /* Supervisor causes as text for the overlay, e.g. ": push, battery low". */
-static void cause_text(unsigned causes, char *buf, size_t size)
+static void cause_text(unsigned causes, unsigned broken_legs,
+                       char *buf, size_t size)
 {
     static const struct { unsigned bit; const char *name; } cause[] = {
         { CAUSE_BATTERY_CRITICAL, "battery critical" },
         { CAUSE_BATTERY_LOW,      "battery low" },
         { CAUSE_PUSH,             "push" },
         { CAUSE_OVERLOAD,         "CPU overload" },
+        { CAUSE_LEG_BROKEN,       "broken leg" },
     };
     size_t len = 0;
     buf[0] = '\0';
@@ -142,6 +145,9 @@ static void cause_text(unsigned causes, char *buf, size_t size)
         if ((causes & cause[i].bit) && len < size)
             len += snprintf(buf + len, size - len, "%s%s",
                             len ? ", " : ": ", cause[i].name);
+    for (int leg = 0; leg < NUM_LEGS; leg++)    /* which ones */
+        if ((broken_legs & (1u << leg)) && len < size)
+            len += snprintf(buf + len, size - len, " %d", leg);
 }
 
 /* R and T remove the faults that are a state. push_count is an event
@@ -170,6 +176,11 @@ static void on_key(GLFWwindow *w, int key, int scancode, int action, int mods)
     case GLFW_KEY_B:      f.battery_fast = 1; faults_set(&f);     break;
     case GLFW_KEY_P:      f.push_count++;     faults_set(&f);     break;
     case GLFW_KEY_L:      f.cpu_overload = 1; faults_set(&f);     break;
+    case GLFW_KEY_1: case GLFW_KEY_2: case GLFW_KEY_3:
+    case GLFW_KEY_4: case GLFW_KEY_5: case GLFW_KEY_6:
+        f.broken_legs |= 1u << (key - GLFW_KEY_1);   /* key 1 -> leg 0 */
+        faults_set(&f);
+        break;
     case GLFW_KEY_R:      faults_set(&cleared); reset_request_faults(); break;
     case GLFW_KEY_T:      faults_set(&cleared); reset_request_all();    break;
     default:                                                      break;
@@ -370,7 +381,7 @@ int main(int argc, char **argv)
         double battery = battery_get();
         faults_t faults = faults_get();
         char causes[96];
-        cause_text(sys.causes, causes, sizeof(causes));
+        cause_text(sys.causes, sys.broken_legs, causes, sizeof(causes));
         /* Highest gyro peak seen, to calibrate GYRO_SPIKE: compare the
          * value while walking with the one after P. Cleared by R and T. */
         static double gyro_max = 0.0;
@@ -418,13 +429,15 @@ int main(int argc, char **argv)
                  "%ld missed, %ld skipped, max %.0f us\n"
                  "%s, %ld missed, %ld skipped, max %.0f us\n"
                  "arrows move  Q/E turn  B battery  P push  L overload  "
+                 "1-6 break leg  "
                  "R reset faults  "
                  "T restart  Esc quit",
                  sys_mode_name(sys.mode), causes,
                  sys.speed_scale, sys.sit ? ", sit" : "",
                  sys.servos_off ? ", servos off" : "",
                  battery * 100.0, faults.battery_fast ? "  (fast drain)" : "",
-                 rs.time, rs.height, rs.leg_height, rs.feet_down, tau_max,
+                 rs.time, rs.height, robot_leg_height(&rs, sys.broken_legs),
+                 rs.feet_down, tau_max,
                  rs.roll * 180.0 / M_PI, rs.pitch * 180.0 / M_PI,
                  rs.gyro_peak, gyro_max,
                  c.vx, c.vy, c.wz,

@@ -99,6 +99,16 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
                                     control deadline misses -> overload */
 #define OVERLOAD_CLEAR    1.0    /* s without misses -> overload over */
 
+/* ---- Broken leg (faults 1-6) and its detection --------------------------- */
+/* A healthy servo follows its target within a few hundredths of a radian
+ * (tau/kp ~ 0.45/20 = 0.02 rad standing, more for a moment in a push). A
+ * leg with no torque folds under the body or hangs: much more. */
+#define LEG_ERR_MAX       0.30   /* rad: |desired - measured|, worst joint */
+#define LEG_ERR_CYCLES    5      /* supervisor cycles in a row (100 ms) */
+#define LEG_GRACE         1.0    /* s after start/reset without the check:
+                                    the servos are still reaching their
+                                    targets (e.g. after servos off) */
+
 /* ---- Real-time scheduling ------------------------------------------------ */
 /* 1: SCHED_FIFO with the priorities below. 0: SCHED_OTHER (default Linux
  * scheduler), used to compare the two in the experiments. */

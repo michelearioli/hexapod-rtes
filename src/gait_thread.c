@@ -117,8 +117,16 @@ void *leg_thread(void *arg)
         if (cycle.stop)
             break;                      /* everyone leaves after A */
 
-        leg_update(leg, &cycle.gait, q);   /* trajectory + IK */
-        leg_angles_set(leg, q);
+        /* A broken leg (detected by the supervisor) stops commanding its
+         * servos: it keeps the last angles. The thread still goes through
+         * both barriers every cycle, or the other 6 threads would wait for
+         * it forever: the fault stays inside this leg. */
+        system_state_t sys;
+        system_state_read(&sys);            /* many readers: rwlock */
+        if (!(sys.broken_legs & (1u << leg))) {
+            leg_update(leg, &cycle.gait, q);   /* trajectory + IK */
+            leg_angles_set(leg, q);
+        }
         rt_report_job(task, &cycle.release, CONTROL_PERIOD_NS);
 
         cycle_barrier_b();

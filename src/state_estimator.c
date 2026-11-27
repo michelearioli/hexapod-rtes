@@ -114,13 +114,12 @@ void *estimator_thread(void *arg)
         for (int i = 0; i < WIN; i++)
             s.gyro_peak = fmax(s.gyro_peak, rate[i]);
         s.feet_down  = 0;
-        s.leg_height = 0.0;
         for (int leg = 0; leg < NUM_LEGS; leg++) {
             s.feet_down += s.foot_force[leg] > 0.0;
             /* Proprioceptive height: forward kinematics of the measured
              * angles. The leg frame only rotates about z, so -foot.z is
              * the hip height above the foot. */
-            s.leg_height -= leg_fk(s.q + JOINTS_PER_LEG * leg).z / NUM_LEGS;
+            s.leg_height[leg] = -leg_fk(s.q + JOINTS_PER_LEG * leg).z;
         }
 
         /* 3. Publish (write lock), then deadline bookkeeping. */

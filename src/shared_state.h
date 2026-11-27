@@ -69,6 +69,7 @@ typedef struct {
     int battery_fast;      /* B: accelerated drain (applied by the monitor) */
     int cpu_overload;      /* L: load thread at high priority (applied by
                               the load thread itself) */
+    unsigned broken_legs;  /* 1-6: bit i = leg i has no torque (physics) */
     unsigned push_count;   /* P: number of pushes requested (physics). An
                               event counter, not a state: the physics
                               compares it with the last value it saw, so
@@ -98,7 +99,8 @@ enum {
     CAUSE_BATTERY_LOW      = 1u << 0,
     CAUSE_BATTERY_CRITICAL = 1u << 1,
     CAUSE_PUSH             = 1u << 2,
-    CAUSE_OVERLOAD         = 1u << 3
+    CAUSE_OVERLOAD         = 1u << 3,
+    CAUSE_LEG_BROKEN       = 1u << 4
 };
 
 /* Commands for the other threads, not only the mode: each consumer does
@@ -109,6 +111,8 @@ typedef struct {
     double     speed_scale;    /* 0..1, applied to the command limits */
     int        sit;            /* coordinator: stop, then lower the body */
     int        servos_off;     /* physics: zero torque on every joint */
+    unsigned   broken_legs;    /* detected: bit i = leg i broken. Its leg
+                                  thread stops commanding it */
 } system_state_t;
 
 void system_state_write(const system_state_t *s);
@@ -157,14 +161,28 @@ typedef struct {
     double torque[NUM_JOINTS];         /* servo torques (Nm) */
     double foot_force[NUM_LEGS];       /* touch sensors (N), 0 = in the air */
     int    feet_down;                  /* feet with foot_force > 0 */
-    double leg_height;                 /* hip above the feet, mean of the 6
-                                          legs, from measured angles + FK */
+    double leg_height[NUM_LEGS];       /* hip above each foot, from the
+                                          measured angles + FK (m) */
     double height;                     /* torso height: simulation ground
                                           truth, for overlay/telemetry only */
 } robot_state_t;
 
 void robot_state_write(const robot_state_t *s);
 void robot_state_read(robot_state_t *s);
+
+/* Mean hip height over the legs NOT in skip_mask (the broken ones): a
+ * broken leg hangs or folds anywhere, it says nothing about the body. */
+static inline double robot_leg_height(const robot_state_t *s, unsigned skip_mask)
+{
+    double sum = 0.0;
+    int n = 0;
+    for (int leg = 0; leg < NUM_LEGS; leg++)
+        if (!(skip_mask & (1u << leg))) {
+            sum += s->leg_height[leg];
+            n++;
+        }
+    return n ? sum / n : 0.0;
+}
 
 /* ---- Thread health: each periodic thread -> supervisor/overlay ---------
  * One mutex per task: tasks never contend with each other. */

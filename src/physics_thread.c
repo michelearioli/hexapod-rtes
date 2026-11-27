@@ -19,10 +19,13 @@
 
 static double servo_kp[NUM_JOINTS];     /* gains from the model */
 
-/* Called under sim_mutex: it changes mjModel, which main reads to draw. */
-static void set_servos(mjModel *m, int on)
+#define ALL_LEGS ((1u << NUM_LEGS) - 1)
+
+/* Turn the 3 servos of one leg on or off. Called under sim_mutex. */
+static void set_leg_servos(mjModel *m, int leg, int on)
 {
-    for (int i = 0; i < NUM_JOINTS; i++) {
+    for (int j = 0; j < JOINTS_PER_LEG; j++) {
+        int i = JOINTS_PER_LEG * leg + j;
         m->actuator_gainprm[mjNGAIN * i + 0] = on ? servo_kp[i] : 0.0;
         m->actuator_biasprm[mjNBIAS * i + 1] = on ? -servo_kp[i] : 0.0;
     }
@@ -51,7 +54,7 @@ void *physics_thread(void *arg)
     const physics_args_t *a = arg;
     rt_period_t period;
     double q[NUM_LEGS][JOINTS_PER_LEG];
-    int servos_on = 1;                  /* as in the model */
+    unsigned servos_on = ALL_LEGS;      /* legs with servos on (bit mask) */
     unsigned push_seen = 0;             /* last push_count handled */
     int push_left = 0;                  /* steps of push still to apply */
     int torso = mj_name2id(a->m, mjOBJ_BODY, "torso");
@@ -69,8 +72,10 @@ void *physics_thread(void *arg)
         int do_reset = reset_take(RESET_PHYSICS);
         system_state_t sys;
         system_state_read(&sys);
-        int want_on = !sys.servos_off;
         faults_t f = faults_get();
+        /* A leg is powered unless the supervisor switched every servo off
+         * (empty battery) or the leg is broken (fault 1-6). */
+        unsigned want_on = sys.servos_off ? 0u : (ALL_LEGS & ~f.broken_legs);
         if (f.push_count != push_seen) {        /* a new P press */
             push_seen = f.push_count;
             push_left = (int)(PUSH_DURATION * PHYSICS_HZ);
@@ -92,7 +97,9 @@ void *physics_thread(void *arg)
             push_left = 0;
         }
         if (a->is_hexapod && want_on != servos_on) {
-            set_servos(a->m, want_on);  /* only on a change */
+            for (int leg = 0; leg < NUM_LEGS; leg++)  /* only on a change */
+                if ((want_on ^ servos_on) & (1u << leg))
+                    set_leg_servos(a->m, leg, (want_on >> leg) & 1u);
             servos_on = want_on;
         }
         if (a->is_hexapod) {

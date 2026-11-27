@@ -44,7 +44,7 @@ static pthread_rwlock_t  state_rwlock, system_rwlock;
 static robot_state_t     robot_state;
 static faults_t          faults;                    /* all zero: no fault */
 static double            battery = 1.0;             /* full */
-static system_state_t    system_state = { MODE_NORMAL, 0, 1.0, 0, 0 };
+static system_state_t    system_state = { MODE_NORMAL, 0, 1.0, 0, 0, 0 };
 
 static body_cmd_t    cmd;
 static double        angles[NUM_LEGS][JOINTS_PER_LEG];

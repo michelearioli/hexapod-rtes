@@ -10,11 +10,11 @@
  *   3. decide: (current mode, causes) -> next mode;
  *   4. publish the system state (rwlock) for the other threads.
  *
- * State machine (complete in the next steps):
+ * State machine:
  *
  *   NORMAL <--> DEGRADED --> EMERGENCY --> SEATED --(reset)--> NORMAL
  *
- * Up to phase 5d:
+ * Faults and reactions:
  *   battery < 30 %  -> DEGRADED (half speed)
  *   gyro spike      -> DEGRADED, stop on the spot; walk again after
  *                      CALM_TIME of calm gyro and level attitude
@@ -23,6 +23,9 @@
  *                      misses
  *   battery < 10 %  -> EMERGENCY: stop, sit down; when the measured leg
  *                      height says it is down -> SEATED, servos off.
+ *   broken leg      -> EMERGENCY: its leg thread stops commanding it, the
+ *                      robot stops and sits on the other five -> SEATED
+ *                      (servos stay on).
  */
 #include "supervisor.h"
 
@@ -33,7 +36,7 @@
 #include "shared_state.h"
 
 /* Which causes lead to which mode. */
-#define EMERGENCY_CAUSES (CAUSE_BATTERY_CRITICAL)
+#define EMERGENCY_CAUSES (CAUSE_BATTERY_CRITICAL | CAUSE_LEG_BROKEN)
 #define DEGRADED_CAUSES  (CAUSE_BATTERY_LOW | CAUSE_PUSH | CAUSE_OVERLOAD)
 
 /* Push detector, with memory: a spike switches it on; it switches off
@@ -59,6 +62,43 @@ static int detect_push(push_detector_t *p, const robot_state_t *rs)
             p->active = 0;
     }
     return p->active;
+}
+
+/* Broken-leg detector: compares, for each leg, the angles the leg thread
+ * asked for (shared buffer, the same the physics reads) with the angles
+ * the sensors measure. A leg is broken when its worst joint is off by
+ * more than LEG_ERR_MAX for LEG_ERR_CYCLES cycles in a row. Latched: a
+ * broken leg stays broken until a reset. */
+typedef struct {
+    int      over[NUM_LEGS];   /* consecutive cycles over the threshold */
+    unsigned broken;           /* bit mask */
+    int      grace;            /* cycles left without checking */
+} leg_detector_t;
+
+static void legs_reset(leg_detector_t *ld)
+{
+    *ld = (leg_detector_t){ { 0 }, 0, (int)(LEG_GRACE * SUPERVISOR_HZ) };
+}
+
+static unsigned detect_broken_legs(leg_detector_t *ld, const robot_state_t *rs,
+                                   int servos_off)
+{
+    if (servos_off)                 /* no servo is tracking anything */
+        return ld->broken;
+    if (ld->grace > 0) {            /* servos still reaching their targets */
+        ld->grace--;
+        return ld->broken;
+    }
+    for (int leg = 0; leg < NUM_LEGS; leg++) {
+        double want[JOINTS_PER_LEG], err = 0.0;
+        leg_angles_get(leg, want);                  /* one lock at a time */
+        for (int j = 0; j < JOINTS_PER_LEG; j++)
+            err = fmax(err, fabs(want[j] - rs->q[JOINTS_PER_LEG * leg + j]));
+        ld->over[leg] = err > LEG_ERR_MAX ? ld->over[leg] + 1 : 0;
+        if (ld->over[leg] >= LEG_ERR_CYCLES)
+            ld->broken |= 1u << leg;
+    }
+    return ld->broken;
 }
 
 /* Measurements -> causes. battery_valid = 0 right after a reset, until
@@ -157,8 +197,10 @@ static double speed_scale(sys_mode_t mode, unsigned causes)
 void *supervisor_thread(void *arg)
 {
     (void)arg;
-    system_state_t sys = { MODE_NORMAL, 0, 1.0, 0, 0 };  /* owned here */
+    system_state_t sys = { MODE_NORMAL, 0, 1.0, 0, 0, 0 };  /* owned here */
     push_detector_t push = { 0, 0 };
+    leg_detector_t legs;
+    legs_reset(&legs);
     overload_detector_t overload;
     rt_period_t period;
 
@@ -172,6 +214,7 @@ void *supervisor_thread(void *arg)
             sys.mode = MODE_NORMAL;
             push     = (push_detector_t){ 0, 0 };
             overload_reset(&overload);    /* old misses do not count */
+            legs_reset(&legs);
         }
         /* Read the flag BEFORE the level: if the monitor has already
          * acknowledged the reset, the level read afterwards is the new one.
@@ -183,8 +226,12 @@ void *supervisor_thread(void *arg)
         robot_state_read(&rs);
 
         /* 2-3. Detect and decide. */
-        int seated      = rs.leg_height < SIT_HEIGHT + SEATED_TOL;
+        sys.broken_legs = detect_broken_legs(&legs, &rs, sys.servos_off);
+        int seated      = robot_leg_height(&rs, sys.broken_legs) <
+                          SIT_HEIGHT + SEATED_TOL;
         sys.causes      = detect(battery, battery_valid);
+        if (sys.broken_legs)
+            sys.causes |= CAUSE_LEG_BROKEN;
         if (detect_push(&push, &rs))
             sys.causes |= CAUSE_PUSH;
         if (detect_overload(&overload))
