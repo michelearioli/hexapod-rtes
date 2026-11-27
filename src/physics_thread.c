@@ -31,33 +31,12 @@ static void set_leg_servos(mjModel *m, int leg, int on)
     }
 }
 
-/* Push on the torso: force along the body's left axis (y) and a torque
- * about -x, which tilts the top of the body towards +y, the same way as
- * the force (a force on the top, r = z, gives r x F = z x y = -x).
- * xfrc_applied is [force, torque], world frame, at the body's center of
- * mass. */
-static void set_push(mjData *d, int body, int on)
-{
-    mjtNum *f = d->xfrc_applied + 6 * body;
-    mju_zero(f, 6);
-    if (!on)
-        return;
-    const mjtNum *R = d->xmat + 9 * body;   /* body axes = columns */
-    mjtNum x[3] = { R[0], R[3], R[6] };
-    mjtNum y[3] = { R[1], R[4], R[7] };
-    mju_scl3(f, y, PUSH_FORCE);
-    mju_scl3(f + 3, x, -PUSH_TORQUE);
-}
-
 void *physics_thread(void *arg)
 {
     const physics_args_t *a = arg;
     rt_period_t period;
     double q[NUM_LEGS][JOINTS_PER_LEG];
     unsigned servos_on = ALL_LEGS;      /* legs with servos on (bit mask) */
-    unsigned push_seen = 0;             /* last push_count handled */
-    int push_left = 0;                  /* steps of push still to apply */
-    int torso = mj_name2id(a->m, mjOBJ_BODY, "torso");
 
     if (a->is_hexapod)
         for (int i = 0; i < NUM_JOINTS; i++)
@@ -76,10 +55,6 @@ void *physics_thread(void *arg)
         /* A leg is powered unless the supervisor switched every servo off
          * (empty battery) or the leg is broken (fault 1-6). */
         unsigned want_on = sys.servos_off ? 0u : (ALL_LEGS & ~f.broken_legs);
-        if (f.push_count != push_seen) {        /* a new P press */
-            push_seen = f.push_count;
-            push_left = (int)(PUSH_DURATION * PHYSICS_HZ);
-        }
         if (a->is_hexapod)
             for (int leg = 0; leg < NUM_LEGS; leg++)
                 leg_angles_get(leg, q[leg]);
@@ -94,7 +69,6 @@ void *physics_thread(void *arg)
         if (do_reset && a->m->nkey > 0) {
             mj_resetDataKeyframe(a->m, a->d, 0);
             mj_forward(a->m, a->d);
-            push_left = 0;
         }
         if (a->is_hexapod && want_on != servos_on) {
             for (int leg = 0; leg < NUM_LEGS; leg++)  /* only on a change */
@@ -102,14 +76,10 @@ void *physics_thread(void *arg)
                     set_leg_servos(a->m, leg, (want_on >> leg) & 1u);
             servos_on = want_on;
         }
-        if (a->is_hexapod) {
+        if (a->is_hexapod)
             for (int leg = 0; leg < NUM_LEGS; leg++)
                 for (int j = 0; j < JOINTS_PER_LEG; j++)
                     a->d->ctrl[JOINTS_PER_LEG * leg + j] = q[leg][j];
-            set_push(a->d, torso, push_left > 0);
-            if (push_left > 0)
-                push_left--;
-        }
         mj_step(a->m, a->d);
         sim_unlock();
         health_report_wait(TASK_PHYSICS, timespec_diff_ns(&t1, &t0));

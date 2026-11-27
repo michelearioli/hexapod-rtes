@@ -16,8 +16,6 @@
  *
  * Faults and reactions:
  *   battery < 30 %  -> DEGRADED (half speed)
- *   gyro spike      -> DEGRADED, stop on the spot; walk again after
- *                      CALM_TIME of calm gyro and level attitude
  *   control loop missing deadlines in a row -> DEGRADED, stop on the
  *                      spot; walk again after OVERLOAD_CLEAR without
  *                      misses
@@ -37,32 +35,7 @@
 
 /* Which causes lead to which mode. */
 #define EMERGENCY_CAUSES (CAUSE_BATTERY_CRITICAL | CAUSE_LEG_BROKEN)
-#define DEGRADED_CAUSES  (CAUSE_BATTERY_LOW | CAUSE_PUSH | CAUSE_OVERLOAD)
-
-/* Push detector, with memory: a spike switches it on; it switches off
- * only after CALM_TIME of calm in a row (gyro low AND body level).
- * Without this hysteresis the robot would restart between two
- * oscillations of the same push. */
-typedef struct {
-    int active;
-    int calm_cycles;
-} push_detector_t;
-
-static int detect_push(push_detector_t *p, const robot_state_t *rs)
-{
-    const int calm_needed = (int)(CALM_TIME * SUPERVISOR_HZ);
-    if (rs->gyro_peak > GYRO_SPIKE) {
-        p->active      = 1;
-        p->calm_cycles = 0;
-    } else if (p->active) {
-        int calm = rs->gyro_peak < GYRO_CALM &&
-                   fabs(rs->roll) < ATT_CALM && fabs(rs->pitch) < ATT_CALM;
-        p->calm_cycles = calm ? p->calm_cycles + 1 : 0;
-        if (p->calm_cycles >= calm_needed)
-            p->active = 0;
-    }
-    return p->active;
-}
+#define DEGRADED_CAUSES  (CAUSE_BATTERY_LOW | CAUSE_OVERLOAD)
 
 /* Broken-leg detector: compares, for each leg, the angles the leg thread
  * asked for (shared buffer, the same the physics reads) with the angles
@@ -187,7 +160,7 @@ static double speed_scale(sys_mode_t mode, unsigned causes)
 {
     if (mode == MODE_EMERGENCY || mode == MODE_SEATED)
         return 0.0;                       /* no walking */
-    if (causes & (CAUSE_PUSH | CAUSE_OVERLOAD))
+    if (causes & CAUSE_OVERLOAD)
         return 0.0;                       /* stop on the spot */
     if (causes & CAUSE_BATTERY_LOW)
         return SPEED_SCALE_DEGRADED;
@@ -198,7 +171,6 @@ void *supervisor_thread(void *arg)
 {
     (void)arg;
     system_state_t sys = { MODE_NORMAL, 0, 1.0, 0, 0, 0 };  /* owned here */
-    push_detector_t push = { 0, 0 };
     leg_detector_t legs;
     legs_reset(&legs);
     overload_detector_t overload;
@@ -212,7 +184,6 @@ void *supervisor_thread(void *arg)
         /* 1. Inputs. */
         if (reset_take(RESET_SUPERVISOR)) {
             sys.mode = MODE_NORMAL;
-            push     = (push_detector_t){ 0, 0 };
             overload_reset(&overload);    /* old misses do not count */
             legs_reset(&legs);
         }
@@ -232,8 +203,6 @@ void *supervisor_thread(void *arg)
         sys.causes      = detect(battery, battery_valid);
         if (sys.broken_legs)
             sys.causes |= CAUSE_LEG_BROKEN;
-        if (detect_push(&push, &rs))
-            sys.causes |= CAUSE_PUSH;
         if (detect_overload(&overload))
             sys.causes |= CAUSE_OVERLOAD;
         sys.mode        = next_mode(sys.mode, sys.causes, seated);

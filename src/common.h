@@ -68,28 +68,6 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
                                           below SIT_HEIGHT + this (m) */
 #define SPEED_SCALE_DEGRADED  0.5      /* max speed factor when DEGRADED */
 
-/* ---- Push (fault P) and its detection ------------------------------------ */
-/* A shove from the side and from above: lateral force + roll torque.
- * The legs are stiff: the body only rolls if the moment about the line of
- * the far feet lifts the near side. That line depends on the support:
- *   6 feet (standing):  ~ m g * 0.22 m  ~ 3.3 Nm
- *   3 feet (tripod):    ~ m g * 0.125 m ~ 1.9 Nm
- * Applied: FORCE * 0.11 m (height) + TORQUE ~ 4.1 Nm: one push tilts the
- * robot and it lands back. Several pushes in a row add up and can flip it
- * over, as they would on a real robot.
- * FORCE stays below the foot friction limit (mu m g ~ 15 N). */
-#define PUSH_FORCE      10.0    /* N, along the body y axis */
-#define PUSH_TORQUE     3.0     /* Nm, rolls the body the same way */
-#define PUSH_DURATION   0.2     /* s */
-
-/* Detection on |roll rate, pitch rate| (yaw is excluded: turning with Q/E
- * is not a fault). TO BE CALIBRATED with the overlay "max" value. */
-#define GYRO_SPIKE      0.8     /* rad/s: above -> push detected
-                                   (walking peaks measured: <= 0.26) */
-#define GYRO_CALM       0.3     /* rad/s: below -> calm again */
-#define ATT_CALM        0.087   /* rad (5 deg): roll and pitch below */
-#define CALM_TIME       1.0     /* s of calm before walking again */
-
 /* ---- CPU overload (fault L) and its detection ---------------------------- */
 /* The load thread burns LOAD_BUSY of its own CPU time every period, at
  * PRIO_LOAD; with fault L it raises itself to PRIO_LOAD_HIGH: above the
@@ -101,7 +79,7 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 
 /* ---- Broken leg (faults 1-6) and its detection --------------------------- */
 /* A healthy servo follows its target within a few hundredths of a radian
- * (tau/kp ~ 0.45/20 = 0.02 rad standing, more for a moment in a push). A
+ * (tau/kp ~ 0.45/20 = 0.02 rad standing, more for a moment on impacts). A
  * leg with no torque folds under the body or hangs: much more. */
 #define LEG_ERR_MAX       0.30   /* rad: |desired - measured|, worst joint */
 #define LEG_ERR_CYCLES    5      /* supervisor cycles in a row (100 ms) */

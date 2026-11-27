@@ -70,10 +70,6 @@ typedef struct {
     int cpu_overload;      /* L: load thread at high priority (applied by
                               the load thread itself) */
     unsigned broken_legs;  /* 1-6: bit i = leg i has no torque (physics) */
-    unsigned push_count;   /* P: number of pushes requested (physics). An
-                              event counter, not a state: the physics
-                              compares it with the last value it saw, so
-                              main stays the only writer. */
 } faults_t;
 
 void     faults_set(const faults_t *f);
@@ -98,9 +94,8 @@ typedef enum {
 enum {
     CAUSE_BATTERY_LOW      = 1u << 0,
     CAUSE_BATTERY_CRITICAL = 1u << 1,
-    CAUSE_PUSH             = 1u << 2,
-    CAUSE_OVERLOAD         = 1u << 3,
-    CAUSE_LEG_BROKEN       = 1u << 4
+    CAUSE_OVERLOAD         = 1u << 2,
+    CAUSE_LEG_BROKEN       = 1u << 3
 };
 
 /* Commands for the other threads, not only the mode: each consumer does
