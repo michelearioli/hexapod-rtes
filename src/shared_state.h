@@ -140,7 +140,7 @@ void cycle_read(gait_cycle_t *c);
 void cycle_barrier_a(void);
 void cycle_barrier_b(void);
 
-/* ---- Robot state: estimator -> supervisor, monitor, main (rwlock) -------
+/* ---- Robot state: estimator -> supervisor, monitor (rwlock) -------------
  * One writer at 200 Hz, several readers. The whole struct is copied in
  * and out under the lock, so a reader never sees half of an update. The
  * lock prefers writers: a steady flow of readers cannot starve the
@@ -150,8 +150,6 @@ typedef struct {
     struct timespec stamp;             /* CLOCK_MONOTONIC of the sample */
     double roll, pitch;                /* torso attitude from the IMU (rad) */
     double gyro[3];                    /* torso angular velocity (rad/s) */
-    double gyro_peak;                  /* max |roll, pitch rate| over the
-                                          last supervisor period (rad/s) */
     double q[NUM_JOINTS];              /* measured joint angles (rad) */
     double torque[NUM_JOINTS];         /* servo torques (Nm) */
     double foot_force[NUM_LEGS];       /* touch sensors (N), 0 = in the air */
@@ -159,7 +157,7 @@ typedef struct {
     double leg_height[NUM_LEGS];       /* hip above each foot, from the
                                           measured angles + FK (m) */
     double height;                     /* torso height: simulation ground
-                                          truth, for overlay/telemetry only */
+                                          truth, for telemetry only */
 } robot_state_t;
 
 void robot_state_write(const robot_state_t *s);

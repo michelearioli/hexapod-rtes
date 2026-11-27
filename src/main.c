@@ -249,6 +249,8 @@ int main(int argc, char **argv)
     printf("MuJoCo %s, model '%s': nbody=%ld njnt=%ld nu=%ld, timestep=%.4f s\n",
            mj_versionString(), model_path, (long)m->nbody, (long)m->njnt,
            (long)m->nu, m->opt.timestep);
+    printf("Keys: arrows move, Q/E turn, B battery, L overload, "
+           "1-6 break leg, R reset faults, T restart, Esc quit\n");
 
     /* 2. Window and OpenGL context (must exist before mjr_makeContext). */
     if (!glfwInit()) {
@@ -355,96 +357,37 @@ int main(int argc, char **argv)
          * the arrays drawing does not need). mjv_updateScene, which walks
          * every geom, and the drawing run after the unlock, on the copy.
          * This is the section the physics may wait for, at priority 80
-         * thanks to PRIO_INHERIT: it must be as short as possible. The
-         * overlay values come from the robot state (rwlock). */
+         * thanks to PRIO_INHERIT: it must be as short as possible. */
         sim_lock();
         mjv_copyData(d_draw, m_draw, d);
         sim_unlock();
         mjv_updateScene(m_draw, d_draw, &opt, NULL, &cam, mjCAT_ALL, &scn);
 
-        robot_state_t rs;
-        robot_state_read(&rs);
-        system_state_t sys;
-        system_state_read(&sys);
-        double battery = battery_get();
-        faults_t faults = faults_get();
-        char causes[96];
-        cause_text(sys.causes, sys.broken_legs, causes, sizeof(causes));
-        /* Highest gyro peak seen since the last R or T. */
-        static double gyro_max = 0.0;
-        if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS ||
-            glfwGetKey(window, GLFW_KEY_T) == GLFW_PRESS)
-            gyro_max = 0.0;
-        gyro_max = fmax(gyro_max, rs.gyro_peak);
-        double tau_max = 0.0;
-        for (int leg = 0; leg < NUM_LEGS; leg++)
-            tau_max = fmax(tau_max, fabs(rs.torque[JOINTS_PER_LEG * leg + JOINT_FEMUR]));
-
         mjrRect viewport = {0, 0, 0, 0};
         glfwGetFramebufferSize(window, &viewport.width, &viewport.height);
         mjr_render(viewport, &scn, &con);
 
-        /* Health: physics, coordinator, and the worst of the 6 legs. */
-        task_health_t ph = health_get(TASK_PHYSICS);
+        /* Overlay, three lines: what the supervisor decided, the battery,
+         * and the health of the control loop (coordinator + 6 legs). The
+         * detail of every task goes to the CSV telemetry, not here. */
+        system_state_t sys;
+        system_state_read(&sys);
+        char causes[96];
+        cause_text(sys.causes, sys.broken_legs, causes, sizeof(causes));
         task_health_t co = health_get(TASK_COORD);
-        task_health_t es = health_get(TASK_ESTIMATOR);
-        task_health_t su = health_get(TASK_SUPERVISOR);
-        task_health_t mo = health_get(TASK_MONITOR);
-        task_health_t lo = health_get(TASK_LOAD);
-        long leg_miss = 0, leg_max = 0;
+        long misses = co.misses, worst = co.max_resp_ns;
         for (int leg = 0; leg < NUM_LEGS; leg++) {
             task_health_t lh = health_get(TASK_LEG0 + leg);
-            leg_miss += lh.misses;
-            if (lh.max_resp_ns > leg_max)
-                leg_max = lh.max_resp_ns;
+            misses += lh.misses;
+            if (lh.max_resp_ns > worst)
+                worst = lh.max_resp_ns;
         }
-        body_cmd_t c = cmd_get();
-        char info[1024];
-        snprintf(info, sizeof(info),
-                 "%s%s  (speed x%.1f%s%s)\n%.1f %%%s\n"
-                 "%.2f s\n%.4f m  (legs %.4f m)\n%d\n%.3f Nm\n"
-                 "roll %+.1f deg  pitch %+.1f deg  gyro %.2f rad/s "
-                 "(max %.2f)\n"
-                 "vx %+.2f  vy %+.2f  wz %+.2f\n%s\n"
-                 "%ld missed, %ld skipped, max %.0f us  "
-                 "(latency %.0f, lock wait %.0f)\n"
-                 "%ld missed, %ld skipped, max %.0f us\n"
-                 "max wait at B %.0f us\n"
-                 "%ld missed, worst max %.0f us\n"
-                 "%ld missed, %ld skipped, max %.0f us\n"
-                 "%ld missed, %ld skipped, max %.0f us\n"
-                 "%ld missed, %ld skipped, max %.0f us\n"
-                 "%s, %ld missed, %ld skipped, max %.0f us\n"
-                 "arrows move  Q/E turn  B battery  L overload  "
-                 "1-6 break leg  "
-                 "R reset faults  "
-                 "T restart  Esc quit",
-                 sys_mode_name(sys.mode), causes,
-                 sys.speed_scale, sys.sit ? ", sit" : "",
-                 sys.servos_off ? ", servos off" : "",
-                 battery * 100.0, faults.battery_fast ? "  (fast drain)" : "",
-                 rs.time, rs.height, robot_leg_height(&rs, sys.broken_legs),
-                 rs.feet_down, tau_max,
-                 rs.roll * 180.0 / M_PI, rs.pitch * 180.0 / M_PI,
-                 rs.gyro_peak, gyro_max,
-                 c.vx, c.vy, c.wz,
-                 rt_policy_name(),
-                 ph.misses, ph.skipped, ph.max_resp_ns / 1e3,
-                 ph.max_latency_ns / 1e3, ph.max_wait_ns / 1e3,
-                 co.misses, co.skipped, co.max_resp_ns / 1e3,
-                 co.max_wait_ns / 1e3,
-                 leg_miss, leg_max / 1e3,
-                 es.misses, es.skipped, es.max_resp_ns / 1e3,
-                 su.misses, su.skipped, su.max_resp_ns / 1e3,
-                 mo.misses, mo.skipped, mo.max_resp_ns / 1e3,
-                 faults.cpu_overload ? "prio 78" : "prio 40",
-                 lo.misses, lo.skipped, lo.max_resp_ns / 1e3);
+        char info[256];
+        snprintf(info, sizeof(info), "%s%s\n%.1f %%\n%ld missed, worst %.0f us",
+                 sys_mode_name(sys.mode), causes, battery_get() * 100.0,
+                 misses, worst / 1e3);
         mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport,
-                    "State\nBattery\n"
-                    "Sim time\nHeight\nFeet down\nMax femur\nAttitude\n"
-                    "Command\nScheduler\nPhysics\nCoordinator\n\n"
-                    "Legs\nEstimator\nSupervisor\nMonitor\nCPU load\nKeys",
-                    info, &con);
+                    "State\nBattery\nControl", info, &con);
 
         glfwSwapBuffers(window);
         glfwPollEvents();
