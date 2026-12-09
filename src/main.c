@@ -8,11 +8,11 @@
  * main never writes mjData: it reads it under sim_mutex to draw, and
  * sends commands and injected faults through shared_state.
  *
- * Usage: ./hexapod [model.xml]
+ * Usage: ./hexapod
  * Keys:  arrows = forward/back/left/right, Q/E = turn left/right (hold),
  *        B = battery fault, L = CPU overload,
  *        1-6 = break leg 0-5,
- *        R = reset faults, T = restart,
+ *        R = reset (faults, supervisor, battery, "stand" pose),
  *        Esc = quit.
  * Mouse: left drag = rotate, right drag = pan, wheel = zoom.
  */
@@ -35,7 +35,7 @@
 #include "state_estimator.h"
 #include "supervisor.h"
 
-#define DEFAULT_MODEL MODEL_DIR "/hexapod/hexapod.xml"
+#define MODEL_PATH    MODEL_DIR "/hexapod/hexapod.xml"
 #define TRACKED_BODY  "torso"
 
 /* MuJoCo state. File-scope because GLFW callbacks have no user argument. */
@@ -125,8 +125,7 @@ static void on_key(GLFWwindow *w, int key, int scancode, int action, int mods)
         f.broken_legs |= 1u << (key - GLFW_KEY_1);   /* key 1 -> leg 0 */
         faults_set(&f);
         break;
-    case GLFW_KEY_R:      faults_set(&none); reset_request_faults(); break;
-    case GLFW_KEY_T:      faults_set(&none); reset_request_all();    break;
+    case GLFW_KEY_R:      faults_set(&none); reset_request();     break;
     default:                                                      break;
     }
 }
@@ -162,32 +161,27 @@ static void on_scroll(GLFWwindow *w, double xoff, double yoff)
 
 /* ---- main ------------------------------------------------------------------- */
 
-int main(int argc, char **argv)
+int main(void)
 {
-    const char *model_path = (argc > 1) ? argv[1] : DEFAULT_MODEL;
-
-    /* 1. Load and compile the model. */
+    /* 1. Load and compile the model. Geometry and timestep are checked
+     *    against common.h by tests/test_model.c. */
     char err[1000] = "";
-    m = mj_loadXML(model_path, NULL, err, sizeof(err));
+    m = mj_loadXML(MODEL_PATH, NULL, err, sizeof(err));
     if (!m) {
-        fprintf(stderr, "Cannot load %s: %s\n", model_path, err);
+        fprintf(stderr, "Cannot load %s: %s\n", MODEL_PATH, err);
         return EXIT_FAILURE;
     }
-    /* Hexapod model, or the phase 0 test box (physics only). Geometry and
-     * timestep are checked against common.h by tests/test_model.c. */
-    int is_hexapod = mj_name2id(m, mjOBJ_BODY, "leg0_coxa") >= 0 &&
-                     m->nu == NUM_JOINTS;
-    if (is_hexapod && estimator_init(m) != 0)
+    if (estimator_init(m) != 0)
         return EXIT_FAILURE;
     d = mj_makeData(m);
     m_draw = mj_copyModel(NULL, m);
     d_draw = mj_makeData(m_draw);
     /* MuJoCo 4 counts are mjtSize (64-bit): cast to long for a portable %ld. */
     printf("MuJoCo %s, model '%s': nbody=%ld njnt=%ld nu=%ld, timestep=%.4f s\n",
-           mj_versionString(), model_path, (long)m->nbody, (long)m->njnt,
+           mj_versionString(), MODEL_PATH, (long)m->nbody, (long)m->njnt,
            (long)m->nu, m->opt.timestep);
     printf("Keys: arrows move, Q/E turn, B battery, L overload, "
-           "1-6 break leg, R reset faults, T restart, Esc quit\n");
+           "1-6 break leg, R reset, Esc quit\n");
 
     /* 2. Window and OpenGL context (must exist before mjr_makeContext). */
     if (!glfwInit()) {
@@ -235,39 +229,36 @@ int main(int argc, char **argv)
 
     shared_init();
     mj_forward(m, d);          /* valid derived quantities for the first frame */
-    reset_request_all();       /* physics and gait start from "stand" */
+    reset_request();           /* every thread starts from "stand" */
 
     /* Joint targets start at the "stand" servo targets, so the physics
      * has valid targets before the controller writes the first ones. */
-    if (is_hexapod)
-        joint_targets_set(m->key_ctrl);
+    joint_targets_set(m->key_ctrl);
 
     /* First release of every thread, the same for all. 100 ms is enough
      * to create them all; set before creating them, so they all see it. */
     start_time_set(100 * 1000000L);
 
-    physics_args_t pargs = { m, d, is_hexapod };
-    pthread_t physics, gait, estimator, supervisor, monitor, load;
-    if (rt_thread_create(&physics, "physics", physics_thread, &pargs,
-                         PRIO_PHYSICS, CPU_PHYSICS) != 0)
-        return EXIT_FAILURE;
-    if (is_hexapod) {
-        if (rt_thread_create(&gait, "gait", gait_controller_thread,
-                             NULL, PRIO_GAIT, CPU_SHARED) != 0)
+    physics_args_t pargs = { m, d };
+    static const struct {
+        const char *name;
+        void     *(*fn)(void *);
+        int         prio, cpu, needs_sim;    /* needs_sim: arg = &pargs */
+    } th[] = {
+        { "physics",    physics_thread,         PRIO_PHYSICS,    CPU_PHYSICS, 1 },
+        { "gait",       gait_controller_thread, PRIO_GAIT,       CPU_SHARED,  0 },
+        { "estimator",  estimator_thread,       PRIO_ESTIMATOR,  CPU_SHARED,  1 },
+        { "supervisor", supervisor_thread,      PRIO_SUPERVISOR, CPU_SHARED,  0 },
+        { "cpu_load",   cpu_load_thread,        PRIO_LOAD,       CPU_SHARED,  0 },
+        { "monitor",    monitor_thread,         PRIO_MONITOR,    CPU_SHARED,  0 },
+    };
+    enum { NTH = sizeof(th) / sizeof(th[0]) };
+    pthread_t tid[NTH];
+    for (int i = 0; i < NTH; i++)
+        if (rt_thread_create(&tid[i], th[i].name, th[i].fn,
+                             th[i].needs_sim ? &pargs : NULL,
+                             th[i].prio, th[i].cpu) != 0)
             return EXIT_FAILURE;
-        if (rt_thread_create(&estimator, "estimator", estimator_thread,
-                             &pargs, PRIO_ESTIMATOR, CPU_SHARED) != 0)
-            return EXIT_FAILURE;
-        if (rt_thread_create(&supervisor, "supervisor", supervisor_thread,
-                             NULL, PRIO_SUPERVISOR, CPU_SHARED) != 0)
-            return EXIT_FAILURE;
-        if (rt_thread_create(&load, "cpu_load", cpu_load_thread,
-                             NULL, PRIO_LOAD, CPU_SHARED) != 0)
-            return EXIT_FAILURE;
-        if (rt_thread_create(&monitor, "monitor", monitor_thread,
-                             NULL, PRIO_MONITOR, CPU_SHARED) != 0)
-            return EXIT_FAILURE;
-    }
 
     /* 5. User interface loop (not real-time, paced by vsync). */
     while (!glfwWindowShouldClose(window)) {
@@ -308,14 +299,8 @@ int main(int argc, char **argv)
 
     /* 6. Stop the threads, wait for them, then free in reverse order. */
     shared_stop();
-    pthread_join(physics, NULL);
-    if (is_hexapod) {
-        pthread_join(gait, NULL);
-        pthread_join(estimator, NULL);
-        pthread_join(supervisor, NULL);
-        pthread_join(monitor, NULL);
-        pthread_join(load, NULL);
-    }
+    for (int i = 0; i < NTH; i++)
+        pthread_join(tid[i], NULL);
     print_health_summary();
 
     mjv_freeScene(&scn);

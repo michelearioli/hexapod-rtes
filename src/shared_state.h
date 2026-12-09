@@ -53,16 +53,13 @@ body_cmd_t cmd_get(void);
 void       faults_set(const faults_t *f);
 faults_t   faults_get(void);
 
-/* ---- Reset requests: main -> every owner (atomics) ----------------------
+/* ---- Reset requests: main (key R) -> every owner (atomics) --------------
  * One flag per consumer: each thread resets only what it owns and takes
- * its own flag (physics: mjData; gait controller: gait state; supervisor: the
- * state machine; monitor: the battery).
- *   key R -> reset_request_faults(): supervisor + battery
- *   key T -> reset_request_all():    also MuJoCo and the gait */
+ * its own flag (physics: mjData back to "stand"; gait controller: gait
+ * state; supervisor: the state machine; monitor: the battery). */
 enum { RESET_PHYSICS = 0, RESET_GAIT, RESET_SUPERVISOR, RESET_BATTERY,
        RESET_COUNT };
-void reset_request_faults(void);
-void reset_request_all(void);
+void reset_request(void);       /* raise every flag */
 int  reset_take(int who);       /* 1 once per request, then 0 */
 int  reset_pending(int who);    /* look without taking */
 
@@ -118,14 +115,8 @@ void joint_targets_get(double q[NUM_JOINTS]);
  * One writer at 200 Hz, several readers. The whole struct is copied in
  * and out under the lock, so a reader never sees half of an update. */
 typedef struct {
-    double time;                       /* simulated time of the sample (s) */
-    struct timespec stamp;             /* CLOCK_MONOTONIC of the sample */
-    double roll, pitch;                /* torso attitude from the IMU (rad) */
-    double gyro[3];                    /* torso angular velocity (rad/s) */
     double q[NUM_JOINTS];              /* measured joint angles (rad) */
     double torque[NUM_JOINTS];         /* servo torques (Nm) */
-    double foot_force[NUM_LEGS];       /* touch sensors (N), 0 = in the air */
-    int    feet_down;                  /* feet with foot_force > 0 */
     double leg_height[NUM_LEGS];       /* hip above each foot, from the
                                           measured angles + FK (m) */
 } robot_state_t;

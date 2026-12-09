@@ -1,5 +1,5 @@
 /*
- * common.h - Project-wide parameters: robot geometry, and later thread
+ * common.h - Project-wide parameters: robot geometry, gait, thread
  * periods, priorities and fault thresholds. One place to tune everything.
  *
  * The geometry MUST match models/hexapod/hexapod.xml.
@@ -38,7 +38,7 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
                                    plate is 1 cm above the ground (m) */
 #define HEIGHT_RATE     0.05    /* sit down / stand up speed (m/s) */
 
-/* Command limits, checked in Python and in tests/test_gait.c: every foot
+/* Command limits, checked in tests/test_gait.c: every foot
  * target stays inside the joint limits for any combination of them. */
 #define VX_MAX          0.15    /* forward speed (m/s) */
 #define VY_MAX          0.10    /* lateral speed (m/s) */
@@ -47,7 +47,7 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 #define ACC_ANG_MAX     1.60    /* command ramp, angular (rad/s^2) */
 
 /* ---- Timing -------------------------------------------------------------- */
-#define PHYSICS_HZ      1000    /* = 1 / MJCF timestep (checked at startup) */
+#define PHYSICS_HZ      1000    /* = 1 / MJCF timestep (tests/test_model.c) */
 #define CONTROL_HZ      100     /* gait controller */
 #define ESTIMATOR_HZ    200     /* sensor reading -> robot state */
 #define SUPERVISOR_HZ   50      /* fault detection, state machine */

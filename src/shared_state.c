@@ -21,13 +21,7 @@ static atomic_int reset_flag[RESET_COUNT];
 int  shared_running(void) { return atomic_load(&running); }
 void shared_stop(void)    { atomic_store(&running, 0); }
 
-void reset_request_faults(void)
-{
-    atomic_store(&reset_flag[RESET_SUPERVISOR], 1);
-    atomic_store(&reset_flag[RESET_BATTERY], 1);
-}
-
-void reset_request_all(void)
+void reset_request(void)
 {
     for (int i = 0; i < RESET_COUNT; i++)
         atomic_store(&reset_flag[i], 1);

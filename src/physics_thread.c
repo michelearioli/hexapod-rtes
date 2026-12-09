@@ -38,9 +38,8 @@ void *physics_thread(void *arg)
     double q[NUM_JOINTS];
     unsigned servos_on = ALL_LEGS;      /* legs with servos on (bit mask) */
 
-    if (a->is_hexapod)
-        for (int i = 0; i < NUM_JOINTS; i++)
-            servo_kp[i] = a->m->actuator_gainprm[mjNGAIN * i + 0];
+    for (int i = 0; i < NUM_JOINTS; i++)
+        servo_kp[i] = a->m->actuator_gainprm[mjNGAIN * i + 0];
 
     rt_period_start(&period, NSEC_PER_SEC / PHYSICS_HZ, TASK_PHYSICS);
 
@@ -54,25 +53,23 @@ void *physics_thread(void *arg)
         /* A leg is powered unless the supervisor switched every servo off
          * (empty battery) or the leg is broken (fault 1-6). */
         unsigned want_on = sys.servos_off ? 0u : (ALL_LEGS & ~f.broken_legs);
-        if (a->is_hexapod)
-            joint_targets_get(q);
+        joint_targets_get(q);
 
         /* 2. Critical section on mjData: as short as possible, main and
          *    the estimator wait for it. */
         sim_lock();
-        if (do_reset && a->m->nkey > 0) {
+        if (do_reset) {
             mj_resetDataKeyframe(a->m, a->d, 0);
             mj_forward(a->m, a->d);
         }
-        if (a->is_hexapod && want_on != servos_on) {
+        if (want_on != servos_on) {
             for (int leg = 0; leg < NUM_LEGS; leg++)  /* only on a change */
                 if ((want_on ^ servos_on) & (1u << leg))
                     set_leg_servos(a->m, leg, (want_on >> leg) & 1u);
             servos_on = want_on;
         }
-        if (a->is_hexapod)
-            for (int i = 0; i < NUM_JOINTS; i++)
-                a->d->ctrl[i] = q[i];
+        for (int i = 0; i < NUM_JOINTS; i++)
+            a->d->ctrl[i] = q[i];
         mj_step(a->m, a->d);
         sim_unlock();
 

@@ -4,7 +4,7 @@
  * Every 20 ms it burns 14 ms of its own CPU time (70 % of core 0).
  *  - Normally at priority 40: every control thread is above it and
  *    preempts it, so it only slows down what is below (monitor, and the
- *    priority-inversion demo of phase 6).
+ *    priority-inversion experiment).
  *  - Fault L: a "runaway high-priority task". At the start of its job it
  *    reads the flag and raises ITS OWN priority to 78: now it is above the
  *    gait controller (75), which misses its deadlines, but
