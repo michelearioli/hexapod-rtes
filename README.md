@@ -101,6 +101,16 @@ The physics runs alone on `CPU_PHYSICS` (2) and every other thread shares `CPU_S
 
 The overlay shows the supervisor mode with its causes, the battery level, and the deadline misses and worst response time of the gait controller.
 
+### Supervisor modes
+
+```
+NORMAL <--> DEGRADED --> EMERGENCY --> SEATED --(R)--> NORMAL
+```
+
+- `DEGRADED` is left as soon as its cause disappears.
+- `EMERGENCY` always goes on to `SEATED`, once the measured leg height says the body is down.
+- `SEATED` is left only with `R`. With an empty battery the servos are switched off once seated; with a broken leg they stay on.
+
 ### Faults and reactions
 
 | Fault | Detected from | Reaction |

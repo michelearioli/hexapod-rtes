@@ -1,20 +1,5 @@
-/*
- * cpu_load_thread.c - A controlled CPU hog on the shared core.
- *
- * Every 20 ms it burns 14 ms of its own CPU time (70 % of core 0).
- *  - Normally at priority 40: every control thread is above it and
- *    preempts it, so it only slows down what is below (monitor, and the
- *    priority-inversion experiment).
- *  - Fault L: a "runaway high-priority task". At the start of its job it
- *    reads the flag and raises ITS OWN priority to 78: now it is above the
- *    gait controller (75), which misses its deadlines, but
- *    still below the physics (80, other core anyway) and the supervisor
- *    (90), which keep running and can react. When the fault is cleared it
- *    goes back to 40 by itself.
- *
- * It works in bursts, not in an endless loop: even at 78 it leaves 6 ms
- * every 20 ms to the lower threads, so the core is never frozen.
- */
+/* cpu_load_thread.c - Burns 14 ms of CPU every 20 ms on core 0. With fault L it raises
+ * itself to 78: above the gait controller, below physics and supervisor. */
 #include "cpu_load_thread.h"
 
 #include <stdio.h>
@@ -32,7 +17,7 @@ void *cpu_load_thread(void *arg)
     rt_period_start(&period, NSEC_PER_SEC / LOAD_HZ, TASK_LOAD);
 
     while (shared_running()) {
-        /* 1. Apply the fault to itself, only on a change. */
+        /* Each thread changes only its own priority. */
         int want = faults_get().cpu_overload ? PRIO_LOAD_HIGH : PRIO_LOAD;
         if (want != prio) {
             if (rt_set_my_priority(want) != 0)
@@ -40,7 +25,6 @@ void *cpu_load_thread(void *arg)
             prio = want;
         }
 
-        /* 2. The load itself. */
         rt_busy_cpu(LOAD_BUSY_NS);
 
         rt_period_job_done(&period);

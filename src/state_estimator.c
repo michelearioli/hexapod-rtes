@@ -1,12 +1,5 @@
-/*
- * state_estimator.c - Reads the MuJoCo sensors and publishes the robot
- * state for the other threads: measured joint angles, servo torques, and
- * the height of the hips above the feet from forward kinematics.
- *
- * Each cycle: copy the raw sensors under sim_mutex (short), release it,
- * compute outside the lock, then publish under the rwlock. Never two
- * locks held together.
- */
+/* state_estimator.c - Measured joint angles, torques and leg heights (FK),
+ * 200 Hz, priority 60. */
 #include "state_estimator.h"
 
 #include <stdio.h>
@@ -16,9 +9,7 @@
 #include "rt_utils.h"
 #include "shared_state.h"
 
-/* sensordata addresses, found by name in estimator_init(). Written before
- * the thread is created and only read afterwards: no lock needed
- * (pthread_create orders the memory accesses). */
+/* Written before the thread exists, then read only: no lock. */
 static int adr_q[NUM_JOINTS];
 
 static int sensor_adr(const mjModel *m, const char *name)
@@ -48,7 +39,7 @@ int estimator_init(const mjModel *m)
 void *estimator_thread(void *arg)
 {
     const physics_args_t *a = arg;
-    const mjData *d = a->d;           /* read only, under sim_mutex */
+    const mjData *d = a->d;
     rt_period_t period;
 
     rt_period_start(&period, NSEC_PER_SEC / ESTIMATOR_HZ, TASK_ESTIMATOR);
@@ -56,7 +47,7 @@ void *estimator_thread(void *arg)
     while (shared_running()) {
         robot_state_t s;
 
-        /* 1. Copy the raw data: the only part under sim_mutex. */
+        /* Only the copy under sim_mutex, the math outside. */
         sim_lock();
         for (int i = 0; i < NUM_JOINTS; i++) {
             s.q[i]      = d->sensordata[adr_q[i]];
@@ -64,13 +55,9 @@ void *estimator_thread(void *arg)
         }
         sim_unlock();
 
-        /* 2. Proprioceptive height: forward kinematics of the measured
-         *    angles. The leg frame only rotates about z, so -foot.z is the
-         *    hip height above the foot. */
         for (int leg = 0; leg < NUM_LEGS; leg++)
             s.leg_height[leg] = -leg_fk(s.q + JOINTS_PER_LEG * leg).z;
 
-        /* 3. Publish (write lock), then deadline bookkeeping. */
         robot_state_write(&s);
         rt_period_job_done(&period);
         rt_period_wait(&period);

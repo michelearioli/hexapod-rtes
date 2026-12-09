@@ -1,11 +1,5 @@
-/*
- * shared_state.h - Every resource shared between threads, each with its
- * own protection, accessed only through these functions.
- *
- * Lock rule: no function here takes two locks, and no caller holds a lock
- * while calling another of these functions (except sim_lock(), see below).
- * Deadlock is therefore impossible by construction.
- */
+/* shared_state.h - Every shared resource, one writer each. No thread ever
+ * holds two locks at once, so deadlock is impossible. */
 #ifndef SHARED_STATE_H
 #define SHARED_STATE_H
 
@@ -13,39 +7,25 @@
 
 #include "gait.h"
 
-/* Initialize every lock. Call once in main, before creating threads. */
 void shared_init(void);
 
-/* Common time origin of every periodic thread. main sets it a little in
- * the future BEFORE creating the threads (pthread_create orders the
- * memory accesses, so no lock is needed); every thread sleeps until it.
- * All first releases at the same instant: synchronous release, the worst
- * case (critical instant) of the response time analysis. */
+/* Set by main before creating the threads (pthread_create orders memory). */
 void            start_time_set(long delay_ns);
 struct timespec start_time_get(void);
 
-/* ---- Program running flag (atomic, no lock) --------------------------- */
 int  shared_running(void);
 void shared_stop(void);
 
-/* ---- Simulation: mjModel/mjData, protected by sim_mutex ---------------
- * Mutex with PTHREAD_PRIO_INHERIT: the main thread (SCHED_OTHER) also
- * takes it to update the scene; while it holds it, it inherits the
- * priority of the physics thread waiting for it. Keep sections short and
- * never call other shared_state functions while holding it. */
+/* mjData. PRIO_INHERIT: main (SCHED_OTHER) holds it too, while physics waits. */
 void sim_lock(void);
 void sim_unlock(void);
 
-/* ---- Operator input: main (keyboard) -> threads, one mutex --------------
- * main is the only writer of both parts. The velocity command is read by
- * the gait controller; each injected fault is read and applied by the
- * thread it concerns. The supervisor never reads the faults: it must
- * discover them from the sensors. */
+/* Operator input (main -> threads). The supervisor never reads the faults:
+ * it must discover them from the sensors. */
 typedef struct {
-    int battery_fast;      /* B: accelerated drain (applied by the monitor) */
-    int cpu_overload;      /* L: load thread at high priority (applied by
-                              the load thread itself) */
-    unsigned broken_legs;  /* 1-6: bit i = leg i has no torque (physics) */
+    int battery_fast;      /* B, applied by the monitor */
+    int cpu_overload;      /* L, applied by the load thread */
+    unsigned broken_legs;  /* 1-6, applied by the physics */
 } faults_t;
 
 void       cmd_set(body_cmd_t cmd);
@@ -53,35 +33,25 @@ body_cmd_t cmd_get(void);
 void       faults_set(const faults_t *f);
 faults_t   faults_get(void);
 
-/* ---- Reset requests: main (key R) -> every owner (atomics) --------------
- * One flag per consumer: each thread resets only what it owns and takes
- * its own flag (physics: mjData back to "stand"; gait controller: gait
- * state; supervisor: the state machine; monitor: the battery). */
+/* Reset (key R): one flag per owner, each thread resets only its own data. */
 enum { RESET_PHYSICS = 0, RESET_GAIT, RESET_SUPERVISOR, RESET_BATTERY,
        RESET_COUNT };
-void reset_request(void);       /* raise every flag */
-int  reset_take(int who);       /* 1 once per request, then 0 */
-int  reset_pending(int who);    /* look without taking */
+void reset_request(void);
+int  reset_take(int who);
+int  reset_pending(int who);
 
-/* ---- Battery: monitor -> supervisor, main (mutex) ------------------------
- * Charge 0..1. This mutex is the priority-inversion resource: the monitor
- * keeps it for hold_ns of CPU time (a slow update, e.g. a fuel gauge read
- * over a slow bus), with PTHREAD_PRIO_INHERIT if USE_PRIORITY_INHERITANCE.
- * battery_get() is what the supervisor waits on. */
+/* Battery 0..1: the priority-inversion resource, held hold_ns by the monitor. */
 void   battery_set(double level, long hold_ns);
 double battery_get(void);
 
-/* ---- System state: supervisor -> everyone (rwlock) ----------------------
- * One writer (supervisor, 50 Hz), read by the gait controller, the
- * physics and main (overlay). */
+/* System state (supervisor -> everyone). */
 typedef enum {
-    MODE_NORMAL = 0,       /* full performance */
-    MODE_DEGRADED,         /* keeps working, reduced performance */
-    MODE_EMERGENCY,        /* serious fault: sitting down */
-    MODE_SEATED            /* sat down: only a reset leaves this mode */
+    MODE_NORMAL = 0,
+    MODE_DEGRADED,
+    MODE_EMERGENCY,
+    MODE_SEATED
 } sys_mode_t;
 
-/* Causes detected by the supervisor (bit mask): why we are in `mode`. */
 enum {
     CAUSE_BATTERY_LOW      = 1u << 0,
     CAUSE_BATTERY_CRITICAL = 1u << 1,
@@ -89,43 +59,35 @@ enum {
     CAUSE_LEG_BROKEN       = 1u << 3
 };
 
-/* Commands for the other threads, not only the mode: each consumer does
- * what a field says without having to know the state machine. */
+/* Commands, not only the mode: consumers need not know the state machine. */
 typedef struct {
     sys_mode_t mode;
     unsigned   causes;         /* CAUSE_* bits */
-    double     speed_scale;    /* 0..1, applied to the command limits */
-    int        sit;            /* gait controller: stop, then sit down */
-    int        servos_off;     /* physics: zero torque on every joint */
-    unsigned   broken_legs;    /* detected: bit i = leg i broken, no
-                                  longer commanded by the controller */
+    double     speed_scale;
+    int        sit;
+    int        servos_off;
+    unsigned   broken_legs;    /* detected, bit i = leg i */
 } system_state_t;
 
 void system_state_write(const system_state_t *s);
 void system_state_read(system_state_t *s);
 const char *sys_mode_name(sys_mode_t mode);
 
-/* ---- Joint targets: gait controller -> physics, supervisor (mutex) ------
- * The 18 servo targets, copied in and out as a whole: a reader never
- * sees half of the legs of one cycle and half of the next. */
+/* Joint targets (gait -> physics, supervisor): copied whole, never half a cycle. */
 void joint_targets_set(const double q[NUM_JOINTS]);
 void joint_targets_get(double q[NUM_JOINTS]);
 
-/* ---- Robot state: estimator -> supervisor, monitor (rwlock) -------------
- * One writer at 200 Hz, several readers. The whole struct is copied in
- * and out under the lock, so a reader never sees half of an update. */
+/* Robot state (estimator -> supervisor, monitor). */
 typedef struct {
-    double q[NUM_JOINTS];              /* measured joint angles (rad) */
-    double torque[NUM_JOINTS];         /* servo torques (Nm) */
-    double leg_height[NUM_LEGS];       /* hip above each foot, from the
-                                          measured angles + FK (m) */
+    double q[NUM_JOINTS];              /* measured (rad) */
+    double torque[NUM_JOINTS];         /* Nm */
+    double leg_height[NUM_LEGS];       /* hip above foot, FK of measured q */
 } robot_state_t;
 
 void robot_state_write(const robot_state_t *s);
 void robot_state_read(robot_state_t *s);
 
-/* Mean hip height over the legs NOT in skip_mask (the broken ones): a
- * broken leg hangs or folds anywhere, it says nothing about the body. */
+/* Skips broken legs: they hang anywhere and say nothing about the body. */
 static inline double robot_leg_height(const robot_state_t *s, unsigned skip_mask)
 {
     double sum = 0.0;
@@ -138,10 +100,8 @@ static inline double robot_leg_height(const robot_state_t *s, unsigned skip_mask
     return n ? sum / n : 0.0;
 }
 
-/* ---- Thread health: each periodic thread -> supervisor, main (atomics) --
- * Each entry has one writer, its own thread: atomic loads and stores are
- * enough, no lock. A lock here would be shared by threads on both cores
- * and could make the physics wait for a preempted low-priority thread. */
+/* Task statistics: atomics, one writer per row. A lock shared across cores
+ * could make the physics wait for a preempted low-priority thread. */
 enum {
     TASK_PHYSICS = 0,
     TASK_GAIT,
@@ -153,14 +113,14 @@ enum {
 };
 
 typedef struct {
-    long jobs;            /* jobs completed */
-    long misses;          /* jobs that ended after their deadline */
-    long max_resp_ns;     /* worst response time since start */
-    long sum_resp_ns;     /* for the mean: sum_resp_ns / jobs */
+    long jobs;
+    long misses;
+    long max_resp_ns;
+    long sum_resp_ns;
 } task_health_t;
 
 void          health_report_job(int task, long response_ns, int missed);
 task_health_t health_get(int task);
-const char   *task_name(int task);      /* "physics", "gait", ... */
+const char   *task_name(int task);
 
 #endif /* SHARED_STATE_H */

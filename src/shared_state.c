@@ -1,6 +1,4 @@
-/*
- * shared_state.c - Shared resources and their protection.
- */
+/* shared_state.c - Shared resources and their protection. */
 #include "shared_state.h"
 
 #include <pthread.h>
@@ -11,10 +9,7 @@
 
 #include "rt_utils.h"
 
-/* ---- Flags: atomics -----------------------------------------------------
- * A plain int read in a loop by another thread may be cached in a
- * register by the compiler and never seen to change; it is also a data
- * race (undefined behaviour in C11). atomic_int fixes both, with no lock. */
+/* A plain int would be a data race and could stay cached in a register. */
 static atomic_int running = 1;
 static atomic_int reset_flag[RESET_COUNT];
 
@@ -30,19 +25,16 @@ void reset_request(void)
 int reset_take(int who)    { return atomic_exchange(&reset_flag[who], 0); }
 int reset_pending(int who) { return atomic_load(&reset_flag[who]); }
 
-/* ---- Locks and data -------------------------------------------------------- */
 static pthread_mutex_t  sim_mutex, input_mutex, targets_mutex, battery_mutex;
 static pthread_rwlock_t state_rwlock, system_rwlock;
 
 static body_cmd_t     cmd;                          /* input_mutex */
-static faults_t       faults;                       /* input_mutex, all zero */
+static faults_t       faults;                       /* input_mutex */
 static double         targets[NUM_JOINTS];
-static double         battery = 1.0;                /* full */
+static double         battery = 1.0;
 static robot_state_t  robot_state;
 static system_state_t system_state = { MODE_NORMAL, 0, 1.0, 0, 0, 0 };
 
-/* Mutex with optional priority inheritance. Errors here are programming
- * errors (or a libc without PI support): stop immediately. */
 static void mutex_init(pthread_mutex_t *mtx, int inherit)
 {
     pthread_mutexattr_t a;
@@ -57,7 +49,7 @@ static void mutex_init(pthread_mutex_t *mtx, int inherit)
 
 void shared_init(void)
 {
-    mutex_init(&sim_mutex, 1);     /* main (non-RT) and physics share it */
+    mutex_init(&sim_mutex, 1);
     mutex_init(&input_mutex, 0);
     mutex_init(&targets_mutex, 0);
     mutex_init(&battery_mutex, USE_PRIORITY_INHERITANCE);
@@ -65,7 +57,7 @@ void shared_init(void)
     pthread_rwlock_init(&system_rwlock, NULL);
 }
 
-static struct timespec start_time;   /* written before the threads exist */
+static struct timespec start_time;
 
 void start_time_set(long delay_ns)
 {
@@ -79,11 +71,9 @@ void start_time_set(long delay_ns)
 
 struct timespec start_time_get(void) { return start_time; }
 
-/* ---- Simulation ---------------------------------------------------------- */
 void sim_lock(void)   { pthread_mutex_lock(&sim_mutex); }
 void sim_unlock(void) { pthread_mutex_unlock(&sim_mutex); }
 
-/* ---- Operator input: command and injected faults ---------------------------- */
 void cmd_set(body_cmd_t c)
 {
     pthread_mutex_lock(&input_mutex);
@@ -94,7 +84,7 @@ void cmd_set(body_cmd_t c)
 body_cmd_t cmd_get(void)
 {
     pthread_mutex_lock(&input_mutex);
-    body_cmd_t c = cmd;          /* copy the whole struct: consistent */
+    body_cmd_t c = cmd;
     pthread_mutex_unlock(&input_mutex);
     return c;
 }
@@ -114,7 +104,6 @@ faults_t faults_get(void)
     return f;
 }
 
-/* ---- Joint targets --------------------------------------------------------- */
 void joint_targets_set(const double q[NUM_JOINTS])
 {
     pthread_mutex_lock(&targets_mutex);
@@ -129,7 +118,6 @@ void joint_targets_get(double q[NUM_JOINTS])
     pthread_mutex_unlock(&targets_mutex);
 }
 
-/* ---- Robot state (one writer, many readers) ---------------------------------- */
 void robot_state_write(const robot_state_t *s)
 {
     pthread_rwlock_wrlock(&state_rwlock);
@@ -139,16 +127,15 @@ void robot_state_write(const robot_state_t *s)
 
 void robot_state_read(robot_state_t *s)
 {
-    pthread_rwlock_rdlock(&state_rwlock);   /* readers do not block each other */
+    pthread_rwlock_rdlock(&state_rwlock);
     *s = robot_state;
     pthread_rwlock_unlock(&state_rwlock);
 }
 
-/* ---- Battery ------------------------------------------------------------------ */
 void battery_set(double level, long hold_ns)
 {
     pthread_mutex_lock(&battery_mutex);
-    rt_busy_cpu(hold_ns);           /* the long critical section */
+    rt_busy_cpu(hold_ns);           /* slow update: the long critical section */
     battery = level;
     pthread_mutex_unlock(&battery_mutex);
 }
@@ -161,7 +148,6 @@ double battery_get(void)
     return level;
 }
 
-/* ---- System state ------------------------------------------------------------- */
 void system_state_write(const system_state_t *s)
 {
     pthread_rwlock_wrlock(&system_rwlock);
@@ -182,7 +168,6 @@ const char *sys_mode_name(sys_mode_t mode)
     return ((unsigned)mode <= MODE_SEATED) ? name[mode] : "?";
 }
 
-/* ---- Thread health (one writer per entry) ---------------------------------- */
 static struct {
     atomic_long jobs, misses, max_resp_ns, sum_resp_ns;
 } health[TASK_COUNT];

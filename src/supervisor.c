@@ -1,30 +1,5 @@
-/*
- * supervisor.c - Detects faults from measurements and decides the system
- * mode. It never reads the injected-fault flags: what it knows comes from
- * the battery level, the robot state and the thread health, as on a real
- * robot where nobody tells you that something broke.
- *
- * Each cycle:
- *   1. read the inputs (one lock at a time, copies);
- *   2. detect: measurements -> CAUSE_* bits;
- *   3. decide: (current mode, causes) -> next mode;
- *   4. publish the system state (rwlock) for the other threads.
- *
- * State machine:
- *
- *   NORMAL <--> DEGRADED --> EMERGENCY --> SEATED --(reset)--> NORMAL
- *
- * Faults and reactions:
- *   battery < 30 %  -> DEGRADED (half speed)
- *   control loop missing deadlines in a row -> DEGRADED, stop on the
- *                      spot; walk again after OVERLOAD_CLEAR without
- *                      misses
- *   battery < 10 %  -> EMERGENCY: stop, sit down; when the measured leg
- *                      height says it is down -> SEATED, servos off.
- *   broken leg      -> EMERGENCY: the controller stops commanding it, the
- *                      robot stops and sits on the other five -> SEATED
- *                      (servos stay on).
- */
+/* supervisor.c - Detects faults from measurements only, never from the fault flags,
+ * and runs the mode state machine (see README). 50 Hz, priority 90. */
 #include "supervisor.h"
 
 #include <math.h>
@@ -33,19 +8,14 @@
 #include "rt_utils.h"
 #include "shared_state.h"
 
-/* Which causes lead to which mode. */
 #define EMERGENCY_CAUSES (CAUSE_BATTERY_CRITICAL | CAUSE_LEG_BROKEN)
 #define DEGRADED_CAUSES  (CAUSE_BATTERY_LOW | CAUSE_OVERLOAD)
 
-/* Broken-leg detector: compares, for each leg, the angles the controller
- * asked for (shared buffer, the same the physics reads) with the angles
- * the sensors measure. A leg is broken when its worst joint is off by
- * more than LEG_ERR_MAX for LEG_ERR_CYCLES cycles in a row. Latched: a
- * broken leg stays broken until a reset. */
+/* Broken leg: target vs measured angle off for LEG_ERR_CYCLES in a row. Latched. */
 typedef struct {
-    int      over[NUM_LEGS];   /* consecutive cycles over the threshold */
-    unsigned broken;           /* bit mask */
-    int      grace;            /* cycles left without checking */
+    int      over[NUM_LEGS];
+    unsigned broken;
+    int      grace;
 } leg_detector_t;
 
 static void legs_reset(leg_detector_t *ld)
@@ -56,9 +26,9 @@ static void legs_reset(leg_detector_t *ld)
 static unsigned detect_broken_legs(leg_detector_t *ld, const robot_state_t *rs,
                                    int servos_off)
 {
-    if (servos_off)                 /* no servo is tracking anything */
+    if (servos_off)
         return ld->broken;
-    if (ld->grace > 0) {            /* servos still reaching their targets */
+    if (ld->grace > 0) {
         ld->grace--;
         return ld->broken;
     }
@@ -75,8 +45,6 @@ static unsigned detect_broken_legs(leg_detector_t *ld, const robot_state_t *rs,
     return ld->broken;
 }
 
-/* Measurements -> causes. battery_valid = 0 right after a reset, until
- * the monitor has published the recharged level. */
 static unsigned detect(double battery, int battery_valid)
 {
     unsigned causes = 0;
@@ -89,12 +57,7 @@ static unsigned detect(double battery, int battery_valid)
     return causes;
 }
 
-/* (mode, causes, seated) -> next mode. Pure function: easy to reason
- * about and to test.
- *  - DEGRADED is left as soon as its cause disappears;
- *  - EMERGENCY is not: once sitting down started, it goes on to SEATED;
- *  - SEATED is left only with a reset (handled by the caller).
- * `seated` is measured, not assumed: the legs really are down. */
+/* Once sitting down started it goes on to SEATED; only a reset leaves SEATED. */
 static sys_mode_t next_mode(sys_mode_t mode, unsigned causes, int seated)
 {
     switch (mode) {
@@ -109,17 +72,14 @@ static sys_mode_t next_mode(sys_mode_t mode, unsigned causes, int seated)
     }
 }
 
-/* Overload detector, on the health of the gait controller. One late cycle is not a fault (a cache miss, an interrupt):
- * only OVERLOAD_CYCLES supervisor periods IN A ROW with new misses are.
- * It clears after OVERLOAD_CLEAR without any new miss. */
+/* Overload: new gait misses in OVERLOAD_CYCLES cycles in a row; one late job is noise. */
 typedef struct {
-    long last;          /* control misses counted at the previous cycle */
-    int  bad_cycles;    /* consecutive cycles with new misses */
-    int  ok_cycles;     /* consecutive cycles without */
+    long last;
+    int  bad_cycles;
+    int  ok_cycles;
     int  active;
 } overload_detector_t;
 
-/* Deadline misses of the gait controller so far. */
 static long control_misses(void)
 {
     return health_get(TASK_GAIT).misses;
@@ -149,14 +109,12 @@ static int detect_overload(overload_detector_t *o)
     return o->active;
 }
 
-/* DEGRADED means different things depending on the cause: the most
- * restrictive one wins. */
 static double speed_scale(sys_mode_t mode, unsigned causes)
 {
     if (mode == MODE_EMERGENCY || mode == MODE_SEATED)
-        return 0.0;                       /* no walking */
+        return 0.0;
     if (causes & CAUSE_OVERLOAD)
-        return 0.0;                       /* stop on the spot */
+        return 0.0;
     if (causes & CAUSE_BATTERY_LOW)
         return SPEED_SCALE_DEGRADED;
     return 1.0;
@@ -165,7 +123,7 @@ static double speed_scale(sys_mode_t mode, unsigned causes)
 void *supervisor_thread(void *arg)
 {
     (void)arg;
-    system_state_t sys = { MODE_NORMAL, 0, 1.0, 0, 0, 0 };  /* owned here */
+    system_state_t sys = { MODE_NORMAL, 0, 1.0, 0, 0, 0 };
     leg_detector_t legs;
     legs_reset(&legs);
     overload_detector_t overload;
@@ -175,24 +133,18 @@ void *supervisor_thread(void *arg)
     rt_period_start(&period, NSEC_PER_SEC / SUPERVISOR_HZ, TASK_SUPERVISOR);
 
     while (shared_running()) {
-        /* 1. Inputs. */
         if (reset_take(RESET_SUPERVISOR)) {
             sys.mode = MODE_NORMAL;
-            overload_reset(&overload);    /* old misses do not count */
+            overload_reset(&overload);
             legs_reset(&legs);
         }
-        /* Read the flag BEFORE the level: if the monitor has already
-         * acknowledged the reset, the level read afterwards is the new one.
-         * Otherwise right after R the old empty battery would bring the
-         * robot straight back to EMERGENCY. */
+        /* Flag before level: after R the old empty level must be ignored. */
         int battery_valid = !reset_pending(RESET_BATTERY);
-        /* May block while the monitor holds the battery mutex: this wait
-         * is part of the response time, the priority-inversion measure. */
+        /* Blocks while the monitor holds the mutex: the priority inversion. */
         double battery    = battery_get();
         robot_state_t rs;
         robot_state_read(&rs);
 
-        /* 2-3. Detect and decide. */
         sys.broken_legs = detect_broken_legs(&legs, &rs, sys.servos_off);
         int seated      = robot_leg_height(&rs, sys.broken_legs) <
                           SIT_HEIGHT + SEATED_TOL;
@@ -203,15 +155,12 @@ void *supervisor_thread(void *arg)
             sys.causes |= CAUSE_OVERLOAD;
         sys.mode        = next_mode(sys.mode, sys.causes, seated);
 
-        /* Commands for the other threads. Servos off only for an empty
-         * battery, and only once seated: switching them off while
-         * standing would drop the robot. */
+        /* Servos off only once seated: standing, the robot would drop. */
         sys.speed_scale = speed_scale(sys.mode, sys.causes);
         sys.sit         = sys.mode == MODE_EMERGENCY || sys.mode == MODE_SEATED;
         sys.servos_off  = sys.mode == MODE_SEATED &&
                           (sys.causes & CAUSE_BATTERY_CRITICAL);
 
-        /* 4. Publish. */
         system_state_write(&sys);
 
         rt_period_job_done(&period);

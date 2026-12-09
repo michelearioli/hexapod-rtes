@@ -1,6 +1,4 @@
-/*
- * rt_utils.c - Real-time thread creation, periodic activation, deadlines.
- */
+/* rt_utils.c - RT thread creation and periodic activation. */
 #include "rt_utils.h"
 
 #include <errno.h>
@@ -11,8 +9,7 @@
 #include "common.h"
 #include "shared_state.h"
 
-/* Set once by rt_thread_create(); read by the overlay. Written only by the
- * main thread before/while it creates threads, never by the threads. */
+/* Written only by main while creating the threads. */
 static const char *policy_name = USE_SCHED_FIFO ? "SCHED_FIFO" : "SCHED_OTHER";
 
 const char *rt_policy_name(void)
@@ -40,14 +37,10 @@ void rt_busy_cpu(long ns)
     while (timespec_diff_ns(&now, &start) < ns);
 }
 
-/* Thread attributes: CPU core always, SCHED_FIFO priority if requested. */
 static void make_attr(pthread_attr_t *attr, int fifo, int prio, int cpu)
 {
     pthread_attr_init(attr);
 
-    /* Small stack: the default is 8 MB, and with mlockall the whole stack
-     * is allocated and locked at creation. Our threads need very little
-     * (MuJoCo uses its own memory arena inside mjData). */
     pthread_attr_setstacksize(attr, RT_STACK_SIZE);
 
     cpu_set_t set;
@@ -57,8 +50,7 @@ static void make_attr(pthread_attr_t *attr, int fifo, int prio, int cpu)
 
     if (fifo) {
         struct sched_param sp = { .sched_priority = prio };
-        /* Without EXPLICIT_SCHED the new thread inherits the creator's
-         * policy (SCHED_OTHER) and the two lines below are ignored. */
+        /* Otherwise the thread inherits main's SCHED_OTHER. */
         pthread_attr_setinheritsched(attr, PTHREAD_EXPLICIT_SCHED);
         pthread_attr_setschedpolicy(attr, SCHED_FIFO);
         pthread_attr_setschedparam(attr, &sp);
@@ -76,8 +68,6 @@ int rt_thread_create(pthread_t *thread, const char *name,
     pthread_attr_destroy(&attr);
 
     if (rc == EPERM && fifo) {
-        /* No permission for real-time scheduling (rtprio limit is 0):
-         * keep working with the normal scheduler, but say it clearly. */
         fprintf(stderr, "WARNING: no permission for SCHED_FIFO, using "
                         "SCHED_OTHER (see the README to enable it)\n");
         policy_name = "SCHED_OTHER";
@@ -89,17 +79,15 @@ int rt_thread_create(pthread_t *thread, const char *name,
         fprintf(stderr, "pthread_create(%s): %s\n", name, strerror(rc));
         return rc;
     }
-    pthread_setname_np(*thread, name);   /* max 15 characters */
+    pthread_setname_np(*thread, name);
     return 0;
 }
-
-/* ---- timespec arithmetic --------------------------------------------- */
 
 void timespec_add_ns(struct timespec *t, long ns)
 {
     t->tv_sec  += ns / NSEC_PER_SEC;
     t->tv_nsec += ns % NSEC_PER_SEC;
-    if (t->tv_nsec >= NSEC_PER_SEC) {     /* keep tv_nsec in [0, 1e9) */
+    if (t->tv_nsec >= NSEC_PER_SEC) {
         t->tv_nsec -= NSEC_PER_SEC;
         t->tv_sec++;
     }
@@ -110,11 +98,9 @@ long timespec_diff_ns(const struct timespec *a, const struct timespec *b)
     return (a->tv_sec - b->tv_sec) * NSEC_PER_SEC + (a->tv_nsec - b->tv_nsec);
 }
 
-/* ---- periodic activation ----------------------------------------------- */
-
 void rt_period_start(rt_period_t *p, long period_ns, int task)
 {
-    p->release   = start_time_get();      /* same instant for everyone */
+    p->release   = start_time_get();
     p->period_ns = period_ns;
     p->task      = task;
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &p->release, NULL)
@@ -127,7 +113,6 @@ void rt_period_job_done(rt_period_t *p)
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     long response = timespec_diff_ns(&now, &p->release);
-    /* implicit deadline: deadline = period */
     health_report_job(p->task, response, response > p->period_ns);
 }
 
@@ -137,17 +122,14 @@ void rt_period_wait(rt_period_t *p)
     timespec_add_ns(&p->release, p->period_ns);
     clock_gettime(CLOCK_MONOTONIC, &now);
 
-    /* Overrun: the next release is already in the past. Skip the missed
-     * periods (aligned to the original grid) instead of running them
-     * back-to-back, which would only make the next jobs late too. */
+    /* Overrun: skip the missed periods, back-to-back jobs would all be late. */
     long late = timespec_diff_ns(&now, &p->release);
     if (late > 0) {
         long skip = late / p->period_ns + 1;
         timespec_add_ns(&p->release, skip * p->period_ns);
     }
 
-    /* Absolute sleep: the period does not drift with the job duration.
-     * Restart if a signal interrupts the sleep. */
+    /* Absolute time: no drift. */
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &p->release, NULL)
            == EINTR)
         ;

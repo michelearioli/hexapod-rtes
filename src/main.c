@@ -1,21 +1,5 @@
-/*
- * main.c - Loads the model, creates the real-time threads, then becomes the
- * (non real-time) user interface: keyboard, rendering, overlay.
- *
- * Threads: supervisor (50 Hz), physics (1 kHz, own core), gait
- * controller (100 Hz), state estimator (200 Hz), CPU load (50 Hz) and
- * monitor (5 Hz), all SCHED_FIFO.
- * main never writes mjData: it reads it under sim_mutex to draw, and
- * sends commands and injected faults through shared_state.
- *
- * Usage: ./hexapod
- * Keys:  arrows = forward/back/left/right, Q/E = turn left/right (hold),
- *        B = battery fault, L = CPU overload,
- *        1-6 = break leg 0-5,
- *        R = reset (faults, supervisor, battery, "stand" pose),
- *        Esc = quit.
- * Mouse: left drag = rotate, right drag = pan, wheel = zoom.
- */
+/* main.c - Loads the model, starts the RT threads, then runs the non-RT UI:
+ * keyboard, rendering, overlay. It never writes mjData. */
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,11 +22,10 @@
 #define MODEL_PATH    MODEL_DIR "/hexapod/hexapod.xml"
 #define TRACKED_BODY  "torso"
 
-/* MuJoCo state. File-scope because GLFW callbacks have no user argument. */
+/* File scope: GLFW callbacks have no user argument. */
 static mjModel   *m = NULL;
 static mjData    *d = NULL;
-/* main's private copies, used only for drawing: the physics changes m
- * (servo gains) and d, the renderer never touches the originals. */
+/* Private copies for drawing: the physics changes m (servo gains) and d. */
 static mjModel   *m_draw = NULL;
 static mjData    *d_draw = NULL;
 static mjvCamera  cam;
@@ -50,13 +33,10 @@ static mjvOption  opt;
 static mjvScene   scn;
 static mjrContext con;
 
-/* Mouse state for camera interaction. */
 static int    btn_left = 0, btn_right = 0;
 static double last_x = 0.0, last_y = 0.0;
 
-/* Keyboard -> velocity command, polled once per frame. Holding a key keeps
- * the command, releasing it brings it back to zero (dead-man behaviour);
- * the gait controller then ramps the robot to a stop. */
+/* Dead-man: releasing the keys brings the command back to zero. */
 static body_cmd_t read_keyboard_cmd(GLFWwindow *w)
 {
     body_cmd_t c;
@@ -68,7 +48,6 @@ static body_cmd_t read_keyboard_cmd(GLFWwindow *w)
     return c;
 }
 
-/* Supervisor causes as text for the overlay, e.g. ": battery low". */
 static void cause_text(unsigned causes, unsigned broken_legs,
                        char *buf, size_t size)
 {
@@ -84,13 +63,11 @@ static void cause_text(unsigned causes, unsigned broken_legs,
         if ((causes & cause[i].bit) && len < size)
             len += snprintf(buf + len, size - len, "%s%s",
                             len ? ", " : ": ", cause[i].name);
-    for (int leg = 0; leg < NUM_LEGS; leg++)    /* which ones */
+    for (int leg = 0; leg < NUM_LEGS; leg++)
         if ((broken_legs & (1u << leg)) && len < size)
             len += snprintf(buf + len, size - len, " %d", leg);
 }
 
-/* At exit: the health of every task (the overlay only shows the gait
- * controller). */
 static void print_health_summary(void)
 {
     printf("\n%s, priority inheritance %s\n", rt_policy_name(),
@@ -105,10 +82,7 @@ static void print_health_summary(void)
     }
 }
 
-/* ---- GLFW callbacks --------------------------------------------------------- */
-
-/* Faults are injected here and only here (main is the only writer of
- * faults_t): the threads that apply them read a copy. */
+/* The only place faults are injected: main is the only writer of faults_t. */
 static void on_key(GLFWwindow *w, int key, int scancode, int action, int mods)
 {
     (void)scancode; (void)mods;
@@ -122,7 +96,7 @@ static void on_key(GLFWwindow *w, int key, int scancode, int action, int mods)
     case GLFW_KEY_L:      f.cpu_overload = 1; faults_set(&f);     break;
     case GLFW_KEY_1: case GLFW_KEY_2: case GLFW_KEY_3:
     case GLFW_KEY_4: case GLFW_KEY_5: case GLFW_KEY_6:
-        f.broken_legs |= 1u << (key - GLFW_KEY_1);   /* key 1 -> leg 0 */
+        f.broken_legs |= 1u << (key - GLFW_KEY_1);
         faults_set(&f);
         break;
     case GLFW_KEY_R:      faults_set(&none); reset_request();     break;
@@ -149,7 +123,6 @@ static void on_mouse_move(GLFWwindow *w, double x, double y)
     int width, height;
     glfwGetWindowSize(w, &width, &height);
     int action = btn_left ? mjMOUSE_ROTATE_V : mjMOUSE_MOVE_V;
-    /* Displacement is normalized by window height, as MuJoCo expects. */
     mjv_moveCamera(m_draw, action, dx / height, dy / height, &cam);
 }
 
@@ -159,12 +132,9 @@ static void on_scroll(GLFWwindow *w, double xoff, double yoff)
     mjv_moveCamera(m_draw, mjMOUSE_ZOOM, 0.0, -0.05 * yoff, &cam);
 }
 
-/* ---- main ------------------------------------------------------------------- */
-
 int main(void)
 {
-    /* 1. Load and compile the model. Geometry and timestep are checked
-     *    against common.h by tests/test_model.c. */
+    /* Geometry and timestep are checked against common.h by tests/test_model.c. */
     char err[1000] = "";
     m = mj_loadXML(MODEL_PATH, NULL, err, sizeof(err));
     if (!m) {
@@ -176,19 +146,17 @@ int main(void)
     d = mj_makeData(m);
     m_draw = mj_copyModel(NULL, m);
     d_draw = mj_makeData(m_draw);
-    /* MuJoCo 4 counts are mjtSize (64-bit): cast to long for a portable %ld. */
     printf("MuJoCo %s, model '%s': nbody=%ld njnt=%ld nu=%ld, timestep=%.4f s\n",
            mj_versionString(), MODEL_PATH, (long)m->nbody, (long)m->njnt,
            (long)m->nu, m->opt.timestep);
     printf("Keys: arrows move, Q/E turn, B battery, L overload, "
            "1-6 break leg, R reset, Esc quit\n");
 
-    /* 2. Window and OpenGL context (must exist before mjr_makeContext). */
     if (!glfwInit()) {
         fprintf(stderr, "Cannot initialize GLFW\n");
         return EXIT_FAILURE;
     }
-    glfwWindowHint(GLFW_SAMPLES, 4);   /* 4x multisample anti-aliasing */
+    glfwWindowHint(GLFW_SAMPLES, 4);
     GLFWwindow *window = glfwCreateWindow(1200, 900, "Hexapod RTES", NULL, NULL);
     if (!window) {
         fprintf(stderr, "Cannot create GLFW window\n");
@@ -196,17 +164,15 @@ int main(void)
         return EXIT_FAILURE;
     }
     glfwMakeContextCurrent(window);
-    glfwSwapInterval(1);       /* vsync: render at most at monitor refresh */
+    glfwSwapInterval(1);
 
-    /* 3. Visualization structures. */
     mjv_defaultCamera(&cam);
     mjv_defaultOption(&opt);
     mjv_defaultScene(&scn);
     mjr_defaultContext(&con);
-    mjv_makeScene(m_draw, &scn, 2000);         /* up to 2000 geoms */
+    mjv_makeScene(m_draw, &scn, 2000);
     mjr_makeContext(m_draw, &con, mjFONTSCALE_150);
 
-    /* Camera that follows the tracked body (free camera if not found). */
     int body_id = mj_name2id(m, mjOBJ_BODY, TRACKED_BODY);
     if (body_id >= 0) {
         cam.type        = mjCAMERA_TRACKING;
@@ -221,22 +187,16 @@ int main(void)
     glfwSetCursorPosCallback(window, on_mouse_move);
     glfwSetScrollCallback(window, on_scroll);
 
-    /* 4. Real-time setup. Lock all memory pages in RAM: a page fault in a
-     *    real-time thread (first touch, or a page swapped out) would stall
-     *    it for an unbounded time. Needs the memlock limit (see README). */
+    /* A page fault in an RT thread would stall it for an unbounded time. */
     if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0)
         perror("WARNING: mlockall");
 
     shared_init();
-    mj_forward(m, d);          /* valid derived quantities for the first frame */
+    mj_forward(m, d);
     reset_request();           /* every thread starts from "stand" */
-
-    /* Joint targets start at the "stand" servo targets, so the physics
-     * has valid targets before the controller writes the first ones. */
     joint_targets_set(m->key_ctrl);
 
-    /* First release of every thread, the same for all. 100 ms is enough
-     * to create them all; set before creating them, so they all see it. */
+    /* Common first release, set before the threads exist; 100 ms to create them. */
     start_time_set(100 * 1000000L);
 
     physics_args_t pargs = { m, d };
@@ -260,15 +220,10 @@ int main(void)
                              th[i].prio, th[i].cpu) != 0)
             return EXIT_FAILURE;
 
-    /* 5. User interface loop (not real-time, paced by vsync). */
     while (!glfwWindowShouldClose(window)) {
         cmd_set(read_keyboard_cmd(window));
 
-        /* Critical section: only a copy of the state (mjv_copyData skips
-         * the arrays drawing does not need). mjv_updateScene, which walks
-         * every geom, and the drawing run after the unlock, on the copy.
-         * This is the section the physics may wait for, at priority 80
-         * thanks to PRIO_INHERIT: it must be as short as possible. */
+        /* Only the copy under the lock: the physics may be waiting for it. */
         sim_lock();
         mjv_copyData(d_draw, m_draw, d);
         sim_unlock();
@@ -278,9 +233,6 @@ int main(void)
         glfwGetFramebufferSize(window, &viewport.width, &viewport.height);
         mjr_render(viewport, &scn, &con);
 
-        /* Overlay, three lines: what the supervisor decided, the battery,
-         * and the health of the gait controller. The detail of every task
-         * is printed at exit. */
         system_state_t sys;
         system_state_read(&sys);
         char causes[96];
@@ -297,7 +249,6 @@ int main(void)
         glfwPollEvents();
     }
 
-    /* 6. Stop the threads, wait for them, then free in reverse order. */
     shared_stop();
     for (int i = 0; i < NTH; i++)
         pthread_join(tid[i], NULL);

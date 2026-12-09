@@ -1,10 +1,7 @@
-/*
- * monitor.h - 5 Hz, lowest priority: battery model.
- */
+/* monitor.h - Battery model, 5 Hz, priority 10. */
 #ifndef MONITOR_H
 #define MONITOR_H
 
-/* Thread body; arg unused. */
 void *monitor_thread(void *arg);
 
 #endif /* MONITOR_H */

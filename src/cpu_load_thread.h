@@ -1,10 +1,7 @@
-/*
- * cpu_load_thread.h - 50 Hz thread that burns CPU in a controlled way.
- */
+/* cpu_load_thread.h - Controlled CPU hog, 50 Hz, priority 40 (78 with fault L). */
 #ifndef CPU_LOAD_THREAD_H
 #define CPU_LOAD_THREAD_H
 
-/* Thread body; arg unused. */
 void *cpu_load_thread(void *arg);
 
 #endif /* CPU_LOAD_THREAD_H */
