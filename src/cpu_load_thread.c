@@ -7,7 +7,7 @@
  *    priority-inversion demo of phase 6).
  *  - Fault L: a "runaway high-priority task". At the start of its job it
  *    reads the flag and raises ITS OWN priority to 78: now it is above the
- *    coordinator (75) and the legs (70), which miss their deadlines, but
+ *    gait controller (75), which misses its deadlines, but
  *    still below the physics (80, other core anyway) and the supervisor
  *    (90), which keep running and can react. When the fault is cleared it
  *    goes back to 40 by itself.
@@ -29,7 +29,6 @@ void *cpu_load_thread(void *arg)
     int prio = PRIO_LOAD;
     rt_period_t period;
 
-    start_barrier_wait();
     rt_period_start(&period, NSEC_PER_SEC / LOAD_HZ, TASK_LOAD);
 
     while (shared_running()) {

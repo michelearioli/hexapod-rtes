@@ -16,18 +16,10 @@
 /* Initialize every lock. Call once in main, before creating threads. */
 void shared_init(void);
 
-/* ---- Start barrier: main + every RT thread -----------------------------
- * Creating a thread is slow (with mlockall its whole stack is allocated
- * and locked in RAM). Each thread waits here before starting its periodic
- * loop, and main waits after creating the last one: all periods start
- * together, when every thread exists. */
-void start_barrier_init(int participants);
-void start_barrier_wait(void);
-
-/* Common time origin of every periodic thread. main sets it (a little in
- * the future) right before its start_barrier_wait(); the threads read it
- * after the barrier, which orders the accesses. Every thread then has its
- * first release at this same instant: synchronous release, the worst
+/* Common time origin of every periodic thread. main sets it a little in
+ * the future BEFORE creating the threads (pthread_create orders the
+ * memory accesses, so no lock is needed); every thread sleeps until it.
+ * All first releases at the same instant: synchronous release, the worst
  * case (critical instant) of the response time analysis. */
 void            start_time_set(long delay_ns);
 struct timespec start_time_get(void);
@@ -50,7 +42,7 @@ body_cmd_t cmd_get(void);
 
 /* ---- Reset requests: main -> every owner (atomics) ----------------------
  * One flag per consumer: each thread resets only what it owns and takes
- * its own flag (physics: mjData; coordinator: gait state; supervisor: the
+ * its own flag (physics: mjData; gait controller: gait state; supervisor: the
  * state machine; monitor: the battery).
  *   key R -> reset_request_faults(): supervisor + battery
  *   key T -> reset_request_all():    also MuJoCo and the gait */
@@ -84,8 +76,8 @@ void   battery_set(double level, long hold_ns);
 double battery_get(void);
 
 /* ---- System state: supervisor -> everyone (rwlock) ----------------------
- * One writer (supervisor, 50 Hz), read by the coordinator every cycle and
- * by main for the overlay. */
+ * One writer (supervisor, 50 Hz), read by the gait controller, the
+ * physics and main (overlay). */
 typedef enum {
     MODE_NORMAL = 0,       /* full performance */
     MODE_DEGRADED,         /* keeps working, reduced performance */
@@ -107,41 +99,21 @@ typedef struct {
     sys_mode_t mode;
     unsigned   causes;         /* CAUSE_* bits */
     double     speed_scale;    /* 0..1, applied to the command limits */
-    int        sit;            /* coordinator: stop, then lower the body */
+    int        sit;            /* gait controller: stop, then sit down */
     int        servos_off;     /* physics: zero torque on every joint */
-    unsigned   broken_legs;    /* detected: bit i = leg i broken. Its leg
-                                  thread stops commanding it */
+    unsigned   broken_legs;    /* detected: bit i = leg i broken, no
+                                  longer commanded by the controller */
 } system_state_t;
 
 void system_state_write(const system_state_t *s);
 void system_state_read(system_state_t *s);
 const char *sys_mode_name(sys_mode_t mode);
 
-/* ---- Desired joint angles: legs -> physics, one mutex per leg ----------
- * Each leg writes only its own 3 angles, so legs never contend. The
- * physics thread reads the 6 legs one after the other (one lock at a
- * time), then copies them into ctrl[] under sim_mutex. */
-void leg_angles_set(int leg, const double q[JOINTS_PER_LEG]);
-void leg_angles_get(int leg, double q[JOINTS_PER_LEG]);
-
-/* ---- Gait cycle: coordinator -> legs, two barriers, no lock ------------
- *   coordinator: cycle_publish()  -> barrier A -> (wait) -> barrier B
- *   legs:        barrier A -> cycle_read() -> compute -> barrier B
- * Written only before A, read only between A and B: the barriers order
- * the accesses (pthread_barrier_wait synchronizes memory), so no lock is
- * needed. Barrier B stops the coordinator from rewriting the data while
- * a slow leg is still reading it. stop = 1 tells everyone to exit right
- * after barrier A, all at the same point. */
-typedef struct {
-    gait_state_t    gait;      /* phase and ramped command */
-    struct timespec release;   /* release of this control cycle */
-    int             stop;      /* 1: every thread exits after barrier A */
-} gait_cycle_t;
-
-void cycle_publish(const gait_cycle_t *c);
-void cycle_read(gait_cycle_t *c);
-void cycle_barrier_a(void);
-void cycle_barrier_b(void);
+/* ---- Joint targets: gait controller -> physics, supervisor (mutex) ------
+ * The 18 servo targets, copied in and out as a whole: a reader never
+ * sees half of the legs of one cycle and half of the next. */
+void joint_targets_set(const double q[NUM_JOINTS]);
+void joint_targets_get(double q[NUM_JOINTS]);
 
 /* ---- Robot state: estimator -> supervisor, monitor (rwlock) -------------
  * One writer at 200 Hz, several readers. The whole struct is copied in
@@ -182,13 +154,12 @@ static inline double robot_leg_height(const robot_state_t *s, unsigned skip_mask
  * One mutex per task: tasks never contend with each other. */
 enum {
     TASK_PHYSICS = 0,
-    TASK_COORD,
+    TASK_GAIT,
     TASK_ESTIMATOR,
     TASK_SUPERVISOR,
     TASK_MONITOR,
     TASK_LOAD,
-    TASK_LEG0,                         /* TASK_LEG0 + leg, leg = 0..5 */
-    TASK_COUNT = TASK_LEG0 + NUM_LEGS
+    TASK_COUNT
 };
 
 typedef struct {
@@ -197,7 +168,7 @@ typedef struct {
     long skipped;         /* periods skipped after an overrun */
     long last_resp_ns;    /* response time of the last job */
     long max_resp_ns;     /* worst response time since start */
-    long max_wait_ns;     /* worst time blocked on a barrier or a lock */
+    long max_wait_ns;     /* worst time blocked on a lock */
     long max_latency_ns;  /* worst release latency (wake-up delay) */
 } task_health_t;
 
@@ -206,6 +177,6 @@ void          health_report_skipped(int task, long periods);
 void          health_report_wait(int task, long wait_ns);
 void          health_report_latency(int task, long latency_ns);
 task_health_t health_get(int task);
-const char   *task_name(int task);      /* "physics", "leg3", ... */
+const char   *task_name(int task);      /* "physics", "gait", ... */
 
 #endif /* SHARED_STATE_H */

@@ -61,11 +61,6 @@ void rt_period_job_done(rt_period_t *p);
  * release latency (now - release). */
 void rt_period_wait(rt_period_t *p);
 
-/* Same measurement for jobs not released by a timer (the legs are
- * released by barrier A): response = now - release, missed if it is
- * longer than deadline_ns. */
-void rt_report_job(int task, const struct timespec *release, long deadline_ns);
-
 /* timespec arithmetic */
 void timespec_add_ns(struct timespec *t, long ns);
 long timespec_diff_ns(const struct timespec *a, const struct timespec *b); /* a-b */

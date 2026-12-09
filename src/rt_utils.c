@@ -122,18 +122,13 @@ void rt_period_start(rt_period_t *p, long period_ns, int task)
         ;
 }
 
-void rt_report_job(int task, const struct timespec *release, long deadline_ns)
+void rt_period_job_done(rt_period_t *p)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    long response = timespec_diff_ns(&now, release);
-    health_report_job(task, response, response > deadline_ns);
-}
-
-void rt_period_job_done(rt_period_t *p)
-{
+    long response = timespec_diff_ns(&now, &p->release);
     /* implicit deadline: deadline = period */
-    rt_report_job(p->task, &p->release, p->period_ns);
+    health_report_job(p->task, response, response > p->period_ns);
 }
 
 void rt_period_wait(rt_period_t *p)

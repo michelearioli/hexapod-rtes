@@ -37,7 +37,7 @@ add_executable(hexapod
   src/shared_state.c
   src/rt_utils.c
   src/physics_thread.c
-  src/gait_thread.c
+  src/gait_controller.c
   src/state_estimator.c
   src/supervisor.c
   src/monitor.c

@@ -48,7 +48,7 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 
 /* ---- Timing -------------------------------------------------------------- */
 #define PHYSICS_HZ      1000    /* = 1 / MJCF timestep (checked at startup) */
-#define CONTROL_HZ      100     /* gait coordinator and legs */
+#define CONTROL_HZ      100     /* gait controller */
 #define ESTIMATOR_HZ    200     /* sensor reading -> robot state */
 #define SUPERVISOR_HZ   50      /* fault detection, state machine */
 #define MONITOR_HZ      5       /* battery model */
@@ -71,7 +71,7 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 /* ---- CPU overload (fault L) and its detection ---------------------------- */
 /* The load thread burns LOAD_BUSY of its own CPU time every period, at
  * PRIO_LOAD; with fault L it raises itself to PRIO_LOAD_HIGH: above the
- * coordinator and the legs, below the physics and the supervisor. */
+ * gait controller, below the physics and the supervisor. */
 #define LOAD_BUSY_NS      (14 * 1000000L)  /* 14 ms of CPU every 20 ms */
 #define OVERLOAD_CYCLES   5      /* supervisor cycles in a row with new
                                     control deadline misses -> overload */
@@ -111,8 +111,7 @@ enum { JOINT_COXA = 0, JOINT_FEMUR = 1, JOINT_TIBIA = 2 };
 /* SCHED_FIFO priorities: 1 (lowest) .. 99 (highest). */
 #define PRIO_SUPERVISOR 90      /* above everything: it must always react */
 #define PRIO_PHYSICS    80
-#define PRIO_COORD      75      /* gait coordinator */
-#define PRIO_LEG        70      /* the 6 leg threads */
+#define PRIO_GAIT       75      /* gait controller */
 #define PRIO_ESTIMATOR  60
 #define PRIO_LOAD       40      /* CPU load, normal */
 #define PRIO_LOAD_HIGH  78      /* CPU load during fault L */

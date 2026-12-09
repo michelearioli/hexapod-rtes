@@ -1,9 +1,8 @@
 /*
- * gait.h - Gait coordinator and per-leg foot trajectory.
+ * gait.h - Gait state and per-leg foot trajectory.
  *
- * Split on purpose into two parts that become separate threads in phase 4:
- *   gait_step()   coordinator: ramps the command, advances the global phase
- *   leg_update()  one leg: foot trajectory from the phase, then IK
+ *   gait_step()   once per cycle: ramps the command, advances the phase
+ *   leg_update()  per leg: foot trajectory from the phase, then IK
  * leg_update() reads the gait state but never writes it.
  */
 #ifndef GAIT_H
@@ -36,12 +35,12 @@ typedef struct {
 /* Standing still, tripod, zero command. */
 void gait_init(gait_state_t *g);
 
-/* Coordinator tick: ramp the command towards target and advance the phase
+/* Once per cycle: ramp the command towards target and advance the phase
  * by dt. Starts walking on a non-zero command; on a zero command it stops
  * at the next half cycle, where every foot is on the ground. */
 void gait_step(gait_state_t *g, body_cmd_t target, double dt);
 
-/* Coordinator tick: move the body height towards target (SIT_HEIGHT or
+/* Once per cycle: move the body height towards target (SIT_HEIGHT or
  * STAND_HEIGHT) at HEIGHT_RATE. Only while standing still, with all six
  * feet on the ground: a walking robot first stops, then sits. */
 void gait_set_height(gait_state_t *g, double target, double dt);

@@ -27,7 +27,6 @@ void *monitor_thread(void *arg)
     double level = 1.0;                   /* owned by this thread */
     rt_period_t period;
 
-    start_barrier_wait();
     rt_period_start(&period, NSEC_PER_SEC / MONITOR_HZ, TASK_MONITOR);
 
     while (shared_running()) {

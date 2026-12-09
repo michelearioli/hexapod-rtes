@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "rt_utils.h"
 
@@ -38,9 +39,8 @@ int reset_pending(int who) { return atomic_load(&reset_flag[who]); }
 /* ---- Locks and data -------------------------------------------------------- */
 static pthread_mutex_t sim_mutex;
 static pthread_mutex_t cmd_mutex;
-static pthread_mutex_t angle_mutex[NUM_LEGS];
+static pthread_mutex_t targets_mutex;
 static pthread_mutex_t health_mutex[TASK_COUNT];
-static pthread_barrier_t barrier_a, barrier_b, barrier_start;
 static pthread_mutex_t   fault_mutex, battery_mutex;
 static pthread_rwlock_t  state_rwlock, system_rwlock;
 static robot_state_t     robot_state;
@@ -49,8 +49,7 @@ static double            battery = 1.0;             /* full */
 static system_state_t    system_state = { MODE_NORMAL, 0, 1.0, 0, 0, 0 };
 
 static body_cmd_t    cmd;
-static double        angles[NUM_LEGS][JOINTS_PER_LEG];
-static gait_cycle_t  cycle;           /* written before A, read A..B */
+static double        targets[NUM_JOINTS];
 static task_health_t health[TASK_COUNT];
 
 /* Mutex with optional priority inheritance. Errors here are programming
@@ -71,8 +70,7 @@ void shared_init(void)
 {
     mutex_init(&sim_mutex, 1);     /* main (non-RT) and physics share it */
     mutex_init(&cmd_mutex, 0);
-    for (int i = 0; i < NUM_LEGS; i++)
-        mutex_init(&angle_mutex[i], 0);
+    mutex_init(&targets_mutex, 0);
     for (int i = 0; i < TASK_COUNT; i++)
         mutex_init(&health_mutex[i], 0);
     mutex_init(&fault_mutex, 0);
@@ -87,20 +85,9 @@ void shared_init(void)
     pthread_rwlock_init(&state_rwlock, &ra);
     pthread_rwlock_init(&system_rwlock, &ra);
     pthread_rwlockattr_destroy(&ra);
-
-    /* coordinator + 6 legs meet at both barriers */
-    pthread_barrier_init(&barrier_a, NULL, 1 + NUM_LEGS);
-    pthread_barrier_init(&barrier_b, NULL, 1 + NUM_LEGS);
 }
 
-void start_barrier_init(int participants)
-{
-    pthread_barrier_init(&barrier_start, NULL, participants);
-}
-
-void start_barrier_wait(void) { pthread_barrier_wait(&barrier_start); }
-
-static struct timespec start_time;   /* written before the barrier only */
+static struct timespec start_time;   /* written before the threads exist */
 
 void start_time_set(long delay_ns)
 {
@@ -134,29 +121,20 @@ body_cmd_t cmd_get(void)
     return c;
 }
 
-/* ---- Desired joint angles ---------------------------------------------------- */
-void leg_angles_set(int leg, const double q[JOINTS_PER_LEG])
+/* ---- Joint targets --------------------------------------------------------- */
+void joint_targets_set(const double q[NUM_JOINTS])
 {
-    pthread_mutex_lock(&angle_mutex[leg]);
-    for (int j = 0; j < JOINTS_PER_LEG; j++)
-        angles[leg][j] = q[j];
-    pthread_mutex_unlock(&angle_mutex[leg]);
+    pthread_mutex_lock(&targets_mutex);
+    memcpy(targets, q, sizeof(targets));
+    pthread_mutex_unlock(&targets_mutex);
 }
 
-void leg_angles_get(int leg, double q[JOINTS_PER_LEG])
+void joint_targets_get(double q[NUM_JOINTS])
 {
-    pthread_mutex_lock(&angle_mutex[leg]);
-    for (int j = 0; j < JOINTS_PER_LEG; j++)
-        q[j] = angles[leg][j];
-    pthread_mutex_unlock(&angle_mutex[leg]);
+    pthread_mutex_lock(&targets_mutex);
+    memcpy(q, targets, sizeof(targets));
+    pthread_mutex_unlock(&targets_mutex);
 }
-
-/* ---- Gait cycle (ordered by the barriers, no lock) -------------------------- */
-void cycle_publish(const gait_cycle_t *c) { cycle = *c; }
-void cycle_read(gait_cycle_t *c)          { *c = cycle; }
-
-void cycle_barrier_a(void) { pthread_barrier_wait(&barrier_a); }
-void cycle_barrier_b(void) { pthread_barrier_wait(&barrier_b); }
 
 /* ---- Robot state (one writer, many readers) ---------------------------------- */
 void robot_state_write(const robot_state_t *s)
@@ -266,10 +244,9 @@ void health_report_latency(int task, long latency_ns)
 const char *task_name(int task)
 {
     static const char *name[TASK_COUNT] = {
-        [TASK_PHYSICS] = "physics",       [TASK_COORD] = "coordinator",
+        [TASK_PHYSICS] = "physics",       [TASK_GAIT] = "gait",
         [TASK_ESTIMATOR] = "estimator",   [TASK_SUPERVISOR] = "supervisor",
         [TASK_MONITOR] = "monitor",       [TASK_LOAD] = "cpu_load",
-        [TASK_LEG0] = "leg0", "leg1", "leg2", "leg3", "leg4", "leg5",
     };
     return (task >= 0 && task < TASK_COUNT) ? name[task] : "?";
 }

@@ -21,7 +21,7 @@
  *                      misses
  *   battery < 10 %  -> EMERGENCY: stop, sit down; when the measured leg
  *                      height says it is down -> SEATED, servos off.
- *   broken leg      -> EMERGENCY: its leg thread stops commanding it, the
+ *   broken leg      -> EMERGENCY: the controller stops commanding it, the
  *                      robot stops and sits on the other five -> SEATED
  *                      (servos stay on).
  */
@@ -37,7 +37,7 @@
 #define EMERGENCY_CAUSES (CAUSE_BATTERY_CRITICAL | CAUSE_LEG_BROKEN)
 #define DEGRADED_CAUSES  (CAUSE_BATTERY_LOW | CAUSE_OVERLOAD)
 
-/* Broken-leg detector: compares, for each leg, the angles the leg thread
+/* Broken-leg detector: compares, for each leg, the angles the controller
  * asked for (shared buffer, the same the physics reads) with the angles
  * the sensors measure. A leg is broken when its worst joint is off by
  * more than LEG_ERR_MAX for LEG_ERR_CYCLES cycles in a row. Latched: a
@@ -62,11 +62,12 @@ static unsigned detect_broken_legs(leg_detector_t *ld, const robot_state_t *rs,
         ld->grace--;
         return ld->broken;
     }
+    double want[NUM_JOINTS];
+    joint_targets_get(want);
     for (int leg = 0; leg < NUM_LEGS; leg++) {
-        double want[JOINTS_PER_LEG], err = 0.0;
-        leg_angles_get(leg, want);                  /* one lock at a time */
-        for (int j = 0; j < JOINTS_PER_LEG; j++)
-            err = fmax(err, fabs(want[j] - rs->q[JOINTS_PER_LEG * leg + j]));
+        double err = 0.0;
+        for (int j = JOINTS_PER_LEG * leg; j < JOINTS_PER_LEG * (leg + 1); j++)
+            err = fmax(err, fabs(want[j] - rs->q[j]));
         ld->over[leg] = err > LEG_ERR_MAX ? ld->over[leg] + 1 : 0;
         if (ld->over[leg] >= LEG_ERR_CYCLES)
             ld->broken |= 1u << leg;
@@ -108,8 +109,7 @@ static sys_mode_t next_mode(sys_mode_t mode, unsigned causes, int seated)
     }
 }
 
-/* Overload detector, on the health of the control loop (coordinator and
- * legs). One late cycle is not a fault (a cache miss, an interrupt):
+/* Overload detector, on the health of the gait controller. One late cycle is not a fault (a cache miss, an interrupt):
  * only OVERLOAD_CYCLES supervisor periods IN A ROW with new misses are.
  * It clears after OVERLOAD_CLEAR without any new miss. */
 typedef struct {
@@ -120,14 +120,11 @@ typedef struct {
 } overload_detector_t;
 
 /* Deadline problems of the control loop so far: missed jobs, and
- * periods the coordinator had to skip after an overrun. */
+ * periods skipped after an overrun. */
 static long control_misses(void)
 {
-    task_health_t h = health_get(TASK_COORD);
-    long n = h.misses + h.skipped;
-    for (int leg = 0; leg < NUM_LEGS; leg++)
-        n += health_get(TASK_LEG0 + leg).misses;   /* one lock at a time */
-    return n;
+    task_health_t h = health_get(TASK_GAIT);
+    return h.misses + h.skipped;
 }
 
 static void overload_reset(overload_detector_t *o)
@@ -176,7 +173,6 @@ void *supervisor_thread(void *arg)
     overload_detector_t overload;
     rt_period_t period;
 
-    start_barrier_wait();
     overload_reset(&overload);
     rt_period_start(&period, NSEC_PER_SEC / SUPERVISOR_HZ, TASK_SUPERVISOR);
 

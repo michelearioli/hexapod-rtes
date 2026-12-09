@@ -5,7 +5,7 @@
  *   phi_i <  duty  -> stance: foot on the ground, slides backward
  *   phi_i >= duty  -> swing:  foot lifted, returns forward
  * The trajectory is a pure function of (phase, command): legs keep no
- * memory, so in phase 4 every leg thread computes its own foot alone.
+ * memory, so each foot is computed on its own.
  */
 #include "gait.h"
 

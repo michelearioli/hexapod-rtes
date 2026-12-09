@@ -1,10 +1,10 @@
 /*
  * physics_thread.c - Physics bound to real time: one mj_step() of 1 ms
- * every 1 ms period, whatever the other threads do. If a leg is late,
- * the physics keeps going with the last angles it received.
+ * every 1 ms period, whatever the other threads do. If the controller is late,
+ * the physics keeps going with the last targets it received.
  *
- * Only this thread writes mjData. Desired angles arrive through the
- * shared buffer (one mutex per leg) and are copied into ctrl[] here.
+ * Only this thread writes mjData. The joint targets of the gait
+ * controller arrive through a shared buffer and are copied into ctrl[].
  *
  * Servos off: a MuJoCo position servo produces
  *     force = kp * ctrl - kp * qpos      (gainprm[0] = kp, biasprm[1] = -kp)
@@ -35,19 +35,18 @@ void *physics_thread(void *arg)
 {
     const physics_args_t *a = arg;
     rt_period_t period;
-    double q[NUM_LEGS][JOINTS_PER_LEG];
+    double q[NUM_JOINTS];
     unsigned servos_on = ALL_LEGS;      /* legs with servos on (bit mask) */
 
     if (a->is_hexapod)
         for (int i = 0; i < NUM_JOINTS; i++)
             servo_kp[i] = a->m->actuator_gainprm[mjNGAIN * i + 0];
 
-    start_barrier_wait();               /* every thread exists */
     rt_period_start(&period, NSEC_PER_SEC / PHYSICS_HZ, TASK_PHYSICS);
 
     while (shared_running()) {
         /* 1. Read the other shared resources BEFORE taking sim_mutex:
-         *    never two locks held together. One leg lock at a time. */
+         *    never two locks held together. */
         int do_reset = reset_take(RESET_PHYSICS);
         system_state_t sys;
         system_state_read(&sys);
@@ -56,8 +55,7 @@ void *physics_thread(void *arg)
          * (empty battery) or the leg is broken (fault 1-6). */
         unsigned want_on = sys.servos_off ? 0u : (ALL_LEGS & ~f.broken_legs);
         if (a->is_hexapod)
-            for (int leg = 0; leg < NUM_LEGS; leg++)
-                leg_angles_get(leg, q[leg]);
+            joint_targets_get(q);
 
         /* 2. Critical section on mjData: as short as possible. The time
          *    spent waiting for the lock (held by main or the estimator)
@@ -77,9 +75,8 @@ void *physics_thread(void *arg)
             servos_on = want_on;
         }
         if (a->is_hexapod)
-            for (int leg = 0; leg < NUM_LEGS; leg++)
-                for (int j = 0; j < JOINTS_PER_LEG; j++)
-                    a->d->ctrl[JOINTS_PER_LEG * leg + j] = q[leg][j];
+            for (int i = 0; i < NUM_JOINTS; i++)
+                a->d->ctrl[i] = q[i];
         mj_step(a->m, a->d);
         sim_unlock();
         health_report_wait(TASK_PHYSICS, timespec_diff_ns(&t1, &t0));

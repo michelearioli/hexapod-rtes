@@ -73,7 +73,6 @@ void *estimator_thread(void *arg)
     const mjData *d = a->d;           /* read only, under sim_mutex */
     rt_period_t period;
 
-    start_barrier_wait();               /* every thread exists */
     rt_period_start(&period, NSEC_PER_SEC / ESTIMATOR_HZ, TASK_ESTIMATOR);
 
     while (shared_running()) {

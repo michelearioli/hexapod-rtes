@@ -3,9 +3,8 @@
  * (non real-time) user interface: keyboard, rendering, overlay.
  *
  * Threads: supervisor (50 Hz), physics (1 kHz, own core), gait
- * coordinator (100 Hz), 6 legs (released by the coordinator through
- * barriers), state estimator (200 Hz), CPU load (50 Hz) and monitor
- * (5 Hz), all SCHED_FIFO.
+ * controller (100 Hz), state estimator (200 Hz), CPU load (50 Hz) and
+ * monitor (5 Hz), all SCHED_FIFO.
  * main never writes mjData: it reads it under sim_mutex to draw, and
  * sends commands and injected faults through shared_state.
  *
@@ -28,7 +27,7 @@
 #include "common.h"
 #include "cpu_load_thread.h"
 #include "gait.h"
-#include "gait_thread.h"
+#include "gait_controller.h"
 #include "monitor.h"
 #include "physics_thread.h"
 #include "rt_utils.h"
@@ -57,7 +56,7 @@ static double last_x = 0.0, last_y = 0.0;
 
 /* Keyboard -> velocity command, polled once per frame. Holding a key keeps
  * the command, releasing it brings it back to zero (dead-man behaviour);
- * the coordinator then ramps the robot to a stop. */
+ * the gait controller then ramps the robot to a stop. */
 static body_cmd_t read_keyboard_cmd(GLFWwindow *w)
 {
     body_cmd_t c;
@@ -91,8 +90,8 @@ static void cause_text(unsigned causes, unsigned broken_legs,
 }
 
 /* At exit: the health of every task, for the experiments (the overlay
- * only shows the control loop). Wait = on a barrier (coordinator), on
- * sim_mutex (physics) or on the battery mutex (supervisor). */
+ * only shows the control loop). Wait = on sim_mutex (physics) or on the
+ * battery mutex (supervisor). */
 static void print_health_summary(void)
 {
     printf("\n%s, priority inheritance %s\n", rt_policy_name(),
@@ -237,36 +236,26 @@ int main(int argc, char **argv)
 
     shared_init();
     mj_forward(m, d);          /* valid derived quantities for the first frame */
-    reset_request_all();       /* physics and coordinator start from "stand" */
+    reset_request_all();       /* physics and gait start from "stand" */
 
-    /* Desired angles start at the "stand" servo targets, so the physics
-     * has valid angles before the legs write the first ones. */
+    /* Joint targets start at the "stand" servo targets, so the physics
+     * has valid targets before the controller writes the first ones. */
     if (is_hexapod)
-        for (int leg = 0; leg < NUM_LEGS; leg++)
-            leg_angles_set(leg, m->key_ctrl + JOINTS_PER_LEG * leg);
+        joint_targets_set(m->key_ctrl);
 
-    /* main + physics, + coordinator, 6 legs, estimator, supervisor and
-     * monitor, CPU load for the hexapod */
-    start_barrier_init(2 + (is_hexapod ? 5 + NUM_LEGS : 0));
+    /* First release of every thread, the same for all. 100 ms is enough
+     * to create them all; set before creating them, so they all see it. */
+    start_time_set(100 * 1000000L);
 
     physics_args_t pargs = { m, d, is_hexapod };
-    pthread_t physics, coordinator, estimator, supervisor, monitor, load;
-    pthread_t legs[NUM_LEGS];
-    static const int leg_id[NUM_LEGS] = { 0, 1, 2, 3, 4, 5 };  /* thread args */
+    pthread_t physics, gait, estimator, supervisor, monitor, load;
     if (rt_thread_create(&physics, "physics", physics_thread, &pargs,
                          PRIO_PHYSICS, CPU_PHYSICS) != 0)
         return EXIT_FAILURE;
     if (is_hexapod) {
-        if (rt_thread_create(&coordinator, "coordinator", coordinator_thread,
-                             NULL, PRIO_COORD, CPU_SHARED) != 0)
+        if (rt_thread_create(&gait, "gait", gait_controller_thread,
+                             NULL, PRIO_GAIT, CPU_SHARED) != 0)
             return EXIT_FAILURE;
-        for (int leg = 0; leg < NUM_LEGS; leg++) {
-            char name[16];
-            snprintf(name, sizeof(name), "leg%d", leg);
-            if (rt_thread_create(&legs[leg], name, leg_thread,
-                                 (void *)&leg_id[leg], PRIO_LEG, CPU_SHARED) != 0)
-                return EXIT_FAILURE;
-        }
         if (rt_thread_create(&estimator, "estimator", estimator_thread,
                              &pargs, PRIO_ESTIMATOR, CPU_SHARED) != 0)
             return EXIT_FAILURE;
@@ -280,11 +269,6 @@ int main(int argc, char **argv)
                              NULL, PRIO_MONITOR, CPU_SHARED) != 0)
             return EXIT_FAILURE;
     }
-
-    /* All threads created. First release in 10 ms, the same for all:
-     * enough for every thread to leave the barrier and go to sleep. */
-    start_time_set(10 * 1000000L);
-    start_barrier_wait();
 
     /* 5. User interface loop (not real-time, paced by vsync). */
     while (!glfwWindowShouldClose(window)) {
@@ -305,24 +289,17 @@ int main(int argc, char **argv)
         mjr_render(viewport, &scn, &con);
 
         /* Overlay, three lines: what the supervisor decided, the battery,
-         * and the health of the control loop (coordinator + 6 legs). The
-         * detail of every task is printed at exit. */
+         * and the health of the gait controller. The detail of every task
+         * is printed at exit. */
         system_state_t sys;
         system_state_read(&sys);
         char causes[96];
         cause_text(sys.causes, sys.broken_legs, causes, sizeof(causes));
-        task_health_t co = health_get(TASK_COORD);
-        long misses = co.misses, worst = co.max_resp_ns;
-        for (int leg = 0; leg < NUM_LEGS; leg++) {
-            task_health_t lh = health_get(TASK_LEG0 + leg);
-            misses += lh.misses;
-            if (lh.max_resp_ns > worst)
-                worst = lh.max_resp_ns;
-        }
+        task_health_t gh = health_get(TASK_GAIT);
         char info[256];
         snprintf(info, sizeof(info), "%s%s\n%.1f %%\n%ld missed, worst %.0f us",
                  sys_mode_name(sys.mode), causes, battery_get() * 100.0,
-                 misses, worst / 1e3);
+                 gh.misses, gh.max_resp_ns / 1e3);
         mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport,
                     "State\nBattery\nControl", info, &con);
 
@@ -331,14 +308,10 @@ int main(int argc, char **argv)
     }
 
     /* 6. Stop the threads, wait for them, then free in reverse order. */
-    /* The coordinator sees running = 0, publishes stop, and it and the
-     * legs all leave right after barrier A. */
     shared_stop();
     pthread_join(physics, NULL);
     if (is_hexapod) {
-        pthread_join(coordinator, NULL);
-        for (int leg = 0; leg < NUM_LEGS; leg++)
-            pthread_join(legs[leg], NULL);
+        pthread_join(gait, NULL);
         pthread_join(estimator, NULL);
         pthread_join(supervisor, NULL);
         pthread_join(monitor, NULL);
