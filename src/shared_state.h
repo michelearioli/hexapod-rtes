@@ -36,9 +36,22 @@ void shared_stop(void);
 void sim_lock(void);
 void sim_unlock(void);
 
-/* ---- Velocity command: keyboard (main) -> control, mutex --------------- */
+/* ---- Operator input: main (keyboard) -> threads, one mutex --------------
+ * main is the only writer of both parts. The velocity command is read by
+ * the gait controller; each injected fault is read and applied by the
+ * thread it concerns. The supervisor never reads the faults: it must
+ * discover them from the sensors. */
+typedef struct {
+    int battery_fast;      /* B: accelerated drain (applied by the monitor) */
+    int cpu_overload;      /* L: load thread at high priority (applied by
+                              the load thread itself) */
+    unsigned broken_legs;  /* 1-6: bit i = leg i has no torque (physics) */
+} faults_t;
+
 void       cmd_set(body_cmd_t cmd);
 body_cmd_t cmd_get(void);
+void       faults_set(const faults_t *f);
+faults_t   faults_get(void);
 
 /* ---- Reset requests: main -> every owner (atomics) ----------------------
  * One flag per consumer: each thread resets only what it owns and takes
@@ -52,20 +65,6 @@ void reset_request_faults(void);
 void reset_request_all(void);
 int  reset_take(int who);       /* 1 once per request, then 0 */
 int  reset_pending(int who);    /* look without taking */
-
-/* ---- Injected faults: main (keyboard) -> threads that apply them, mutex -
- * main is the only writer. Each thread reads the copy and applies only
- * what concerns it. The supervisor never reads this: it must discover
- * the faults from the sensors. */
-typedef struct {
-    int battery_fast;      /* B: accelerated drain (applied by the monitor) */
-    int cpu_overload;      /* L: load thread at high priority (applied by
-                              the load thread itself) */
-    unsigned broken_legs;  /* 1-6: bit i = leg i has no torque (physics) */
-} faults_t;
-
-void     faults_set(const faults_t *f);
-faults_t faults_get(void);
 
 /* ---- Battery: monitor -> supervisor, main (mutex) ------------------------
  * Charge 0..1. This mutex is the priority-inversion resource: the monitor
@@ -117,9 +116,7 @@ void joint_targets_get(double q[NUM_JOINTS]);
 
 /* ---- Robot state: estimator -> supervisor, monitor (rwlock) -------------
  * One writer at 200 Hz, several readers. The whole struct is copied in
- * and out under the lock, so a reader never sees half of an update. The
- * lock prefers writers: a steady flow of readers cannot starve the
- * estimator. */
+ * and out under the lock, so a reader never sees half of an update. */
 typedef struct {
     double time;                       /* simulated time of the sample (s) */
     struct timespec stamp;             /* CLOCK_MONOTONIC of the sample */

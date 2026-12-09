@@ -37,18 +37,15 @@ int reset_take(int who)    { return atomic_exchange(&reset_flag[who], 0); }
 int reset_pending(int who) { return atomic_load(&reset_flag[who]); }
 
 /* ---- Locks and data -------------------------------------------------------- */
-static pthread_mutex_t sim_mutex;
-static pthread_mutex_t cmd_mutex;
-static pthread_mutex_t targets_mutex;
-static pthread_mutex_t   fault_mutex, battery_mutex;
-static pthread_rwlock_t  state_rwlock, system_rwlock;
-static robot_state_t     robot_state;
-static faults_t          faults;                    /* all zero: no fault */
-static double            battery = 1.0;             /* full */
-static system_state_t    system_state = { MODE_NORMAL, 0, 1.0, 0, 0, 0 };
+static pthread_mutex_t  sim_mutex, input_mutex, targets_mutex, battery_mutex;
+static pthread_rwlock_t state_rwlock, system_rwlock;
 
-static body_cmd_t    cmd;
-static double        targets[NUM_JOINTS];
+static body_cmd_t     cmd;                          /* input_mutex */
+static faults_t       faults;                       /* input_mutex, all zero */
+static double         targets[NUM_JOINTS];
+static double         battery = 1.0;                /* full */
+static robot_state_t  robot_state;
+static system_state_t system_state = { MODE_NORMAL, 0, 1.0, 0, 0, 0 };
 
 /* Mutex with optional priority inheritance. Errors here are programming
  * errors (or a libc without PI support): stop immediately. */
@@ -67,20 +64,11 @@ static void mutex_init(pthread_mutex_t *mtx, int inherit)
 void shared_init(void)
 {
     mutex_init(&sim_mutex, 1);     /* main (non-RT) and physics share it */
-    mutex_init(&cmd_mutex, 0);
+    mutex_init(&input_mutex, 0);
     mutex_init(&targets_mutex, 0);
-    mutex_init(&fault_mutex, 0);
     mutex_init(&battery_mutex, USE_PRIORITY_INHERITANCE);
-
-    /* glibc's rwlock prefers readers by default: with readers arriving
-     * continuously the writer could wait forever. Ask for writers first. */
-    pthread_rwlockattr_t ra;
-    pthread_rwlockattr_init(&ra);
-    pthread_rwlockattr_setkind_np(&ra,
-                                  PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
-    pthread_rwlock_init(&state_rwlock, &ra);
-    pthread_rwlock_init(&system_rwlock, &ra);
-    pthread_rwlockattr_destroy(&ra);
+    pthread_rwlock_init(&state_rwlock, NULL);
+    pthread_rwlock_init(&system_rwlock, NULL);
 }
 
 static struct timespec start_time;   /* written before the threads exist */
@@ -101,20 +89,35 @@ struct timespec start_time_get(void) { return start_time; }
 void sim_lock(void)   { pthread_mutex_lock(&sim_mutex); }
 void sim_unlock(void) { pthread_mutex_unlock(&sim_mutex); }
 
-/* ---- Velocity command (last value wins) ------------------------------------ */
+/* ---- Operator input: command and injected faults ---------------------------- */
 void cmd_set(body_cmd_t c)
 {
-    pthread_mutex_lock(&cmd_mutex);
+    pthread_mutex_lock(&input_mutex);
     cmd = c;
-    pthread_mutex_unlock(&cmd_mutex);
+    pthread_mutex_unlock(&input_mutex);
 }
 
 body_cmd_t cmd_get(void)
 {
-    pthread_mutex_lock(&cmd_mutex);
+    pthread_mutex_lock(&input_mutex);
     body_cmd_t c = cmd;          /* copy the whole struct: consistent */
-    pthread_mutex_unlock(&cmd_mutex);
+    pthread_mutex_unlock(&input_mutex);
     return c;
+}
+
+void faults_set(const faults_t *f)
+{
+    pthread_mutex_lock(&input_mutex);
+    faults = *f;
+    pthread_mutex_unlock(&input_mutex);
+}
+
+faults_t faults_get(void)
+{
+    pthread_mutex_lock(&input_mutex);
+    faults_t f = faults;
+    pthread_mutex_unlock(&input_mutex);
+    return f;
 }
 
 /* ---- Joint targets --------------------------------------------------------- */
@@ -142,25 +145,9 @@ void robot_state_write(const robot_state_t *s)
 
 void robot_state_read(robot_state_t *s)
 {
-    pthread_rwlock_rdlock(&state_rwlock);   /* readers run in parallel */
+    pthread_rwlock_rdlock(&state_rwlock);   /* readers do not block each other */
     *s = robot_state;
     pthread_rwlock_unlock(&state_rwlock);
-}
-
-/* ---- Injected faults ---------------------------------------------------------- */
-void faults_set(const faults_t *f)
-{
-    pthread_mutex_lock(&fault_mutex);
-    faults = *f;
-    pthread_mutex_unlock(&fault_mutex);
-}
-
-faults_t faults_get(void)
-{
-    pthread_mutex_lock(&fault_mutex);
-    faults_t f = faults;
-    pthread_mutex_unlock(&fault_mutex);
-    return f;
 }
 
 /* ---- Battery ------------------------------------------------------------------ */
