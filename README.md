@@ -29,8 +29,8 @@ Each resource has a single writer and its own protection. No thread ever holds t
 | Resource | Writer | Readers | Protection |
 | --- | --- | --- | --- |
 | Simulation (`mjModel`/`mjData`) | physics | estimator, `main` | mutex, priority inheritance |
-| Operator input (command + injected faults) | `main` | gait controller, physics, monitor, CPU load | mutex |
-| Joint targets (18 angles) | gait controller | physics, supervisor | mutex |
+| Operator input (command + injected faults) | `main` | gait controller, physics, monitor, CPU load | mutex, priority inheritance |
+| Joint targets (18 angles) | gait controller | physics, supervisor | mutex, priority inheritance |
 | Robot state | estimator | supervisor, monitor | rwlock |
 | System state (mode and commands) | supervisor | gait controller, physics, `main` | rwlock |
 | Battery level | monitor | supervisor, `main` | mutex, priority inheritance optional (experiment) |
@@ -124,7 +124,7 @@ Notes:
 - A seated robot leaves `SEATED` only with `R`.
 - CPU overload stops the robot standing instead of sitting: sitting down needs the very control loop that is missing its deadlines, and the overload clears by itself.
 
-| Broken leg: detected, sits on five legs, stands up after `R` | CPU overload: the robot stops, the control loop misses deadlines |
+| Broken leg: detected, sits on five legs, back to stand after `R` | CPU overload: the robot stops, the control loop misses deadlines |
 | --- | --- |
 | ![Leg 0 broken while walking](docs/img/broken_leg.gif) | ![CPU overload fault](docs/img/overload.gif) |
 

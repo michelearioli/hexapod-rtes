@@ -50,8 +50,10 @@ static void mutex_init(pthread_mutex_t *mtx, int inherit)
 void shared_init(void)
 {
     mutex_init(&sim_mutex, 1);
-    mutex_init(&input_mutex, 0);
-    mutex_init(&targets_mutex, 0);
+    /* Shared by the physics (80) with lower threads and main: without PI a
+     * preempted holder (e.g. gait under fault L) would block the physics. */
+    mutex_init(&input_mutex, 1);
+    mutex_init(&targets_mutex, 1);
     mutex_init(&battery_mutex, USE_PRIORITY_INHERITANCE);
     pthread_rwlock_init(&state_rwlock, NULL);
     pthread_rwlock_init(&system_rwlock, NULL);
