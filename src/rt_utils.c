@@ -144,7 +144,6 @@ void rt_period_wait(rt_period_t *p)
     if (late > 0) {
         long skip = late / p->period_ns + 1;
         timespec_add_ns(&p->release, skip * p->period_ns);
-        health_report_skipped(p->task, skip);
     }
 
     /* Absolute sleep: the period does not drift with the job duration.
@@ -152,10 +151,4 @@ void rt_period_wait(rt_period_t *p)
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &p->release, NULL)
            == EINTR)
         ;
-
-    /* Release latency: how late the thread actually starts after its
-     * release (timer, CPU wake-up from idle, scheduler). Part of every
-     * response time, but not caused by the job itself. */
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    health_report_latency(p->task, timespec_diff_ns(&now, &p->release));
 }

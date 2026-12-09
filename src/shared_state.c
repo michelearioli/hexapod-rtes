@@ -40,7 +40,6 @@ int reset_pending(int who) { return atomic_load(&reset_flag[who]); }
 static pthread_mutex_t sim_mutex;
 static pthread_mutex_t cmd_mutex;
 static pthread_mutex_t targets_mutex;
-static pthread_mutex_t health_mutex[TASK_COUNT];
 static pthread_mutex_t   fault_mutex, battery_mutex;
 static pthread_rwlock_t  state_rwlock, system_rwlock;
 static robot_state_t     robot_state;
@@ -50,7 +49,6 @@ static system_state_t    system_state = { MODE_NORMAL, 0, 1.0, 0, 0, 0 };
 
 static body_cmd_t    cmd;
 static double        targets[NUM_JOINTS];
-static task_health_t health[TASK_COUNT];
 
 /* Mutex with optional priority inheritance. Errors here are programming
  * errors (or a libc without PI support): stop immediately. */
@@ -71,8 +69,6 @@ void shared_init(void)
     mutex_init(&sim_mutex, 1);     /* main (non-RT) and physics share it */
     mutex_init(&cmd_mutex, 0);
     mutex_init(&targets_mutex, 0);
-    for (int i = 0; i < TASK_COUNT; i++)
-        mutex_init(&health_mutex[i], 0);
     mutex_init(&fault_mutex, 0);
     mutex_init(&battery_mutex, USE_PRIORITY_INHERITANCE);
 
@@ -205,40 +201,18 @@ const char *sys_mode_name(sys_mode_t mode)
     return ((unsigned)mode <= MODE_SEATED) ? name[mode] : "?";
 }
 
-/* ---- Thread health --------------------------------------------------------- */
+/* ---- Thread health (one writer per entry) ---------------------------------- */
+static struct {
+    atomic_long jobs, misses, max_resp_ns, sum_resp_ns;
+} health[TASK_COUNT];
+
 void health_report_job(int task, long response_ns, int missed)
 {
-    pthread_mutex_lock(&health_mutex[task]);
-    task_health_t *h = &health[task];
-    h->cycles++;
-    h->misses      += missed ? 1 : 0;
-    h->last_resp_ns = response_ns;
-    if (response_ns > h->max_resp_ns)
-        h->max_resp_ns = response_ns;
-    pthread_mutex_unlock(&health_mutex[task]);
-}
-
-void health_report_skipped(int task, long periods)
-{
-    pthread_mutex_lock(&health_mutex[task]);
-    health[task].skipped += periods;
-    pthread_mutex_unlock(&health_mutex[task]);
-}
-
-void health_report_wait(int task, long wait_ns)
-{
-    pthread_mutex_lock(&health_mutex[task]);
-    if (wait_ns > health[task].max_wait_ns)
-        health[task].max_wait_ns = wait_ns;
-    pthread_mutex_unlock(&health_mutex[task]);
-}
-
-void health_report_latency(int task, long latency_ns)
-{
-    pthread_mutex_lock(&health_mutex[task]);
-    if (latency_ns > health[task].max_latency_ns)
-        health[task].max_latency_ns = latency_ns;
-    pthread_mutex_unlock(&health_mutex[task]);
+    atomic_fetch_add(&health[task].jobs, 1);
+    atomic_fetch_add(&health[task].misses, missed ? 1 : 0);
+    atomic_fetch_add(&health[task].sum_resp_ns, response_ns);
+    if (response_ns > atomic_load(&health[task].max_resp_ns))
+        atomic_store(&health[task].max_resp_ns, response_ns);
 }
 
 const char *task_name(int task)
@@ -253,8 +227,11 @@ const char *task_name(int task)
 
 task_health_t health_get(int task)
 {
-    pthread_mutex_lock(&health_mutex[task]);
-    task_health_t h = health[task];
-    pthread_mutex_unlock(&health_mutex[task]);
+    task_health_t h = {
+        atomic_load(&health[task].jobs),
+        atomic_load(&health[task].misses),
+        atomic_load(&health[task].max_resp_ns),
+        atomic_load(&health[task].sum_resp_ns),
+    };
     return h;
 }

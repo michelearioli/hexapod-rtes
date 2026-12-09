@@ -89,20 +89,19 @@ static void cause_text(unsigned causes, unsigned broken_legs,
             len += snprintf(buf + len, size - len, " %d", leg);
 }
 
-/* At exit: the health of every task, for the experiments (the overlay
- * only shows the control loop). Wait = on sim_mutex (physics) or on the
- * battery mutex (supervisor). */
+/* At exit: the health of every task (the overlay only shows the gait
+ * controller). */
 static void print_health_summary(void)
 {
     printf("\n%s, priority inheritance %s\n", rt_policy_name(),
            USE_PRIORITY_INHERITANCE ? "on" : "off");
-    printf("%-12s %8s %7s %7s %10s %10s %10s\n", "task", "jobs", "missed",
-           "skipped", "max resp", "max wait", "max lat");
+    printf("%-11s %8s %7s %10s %10s\n", "task", "jobs", "missed",
+           "mean resp", "max resp");
     for (int t = 0; t < TASK_COUNT; t++) {
         task_health_t h = health_get(t);
-        printf("%-12s %8ld %7ld %7ld %8.0f us %7.0f us %7.0f us\n", task_name(t),
-               h.cycles, h.misses, h.skipped, h.max_resp_ns / 1e3,
-               h.max_wait_ns / 1e3, h.max_latency_ns / 1e3);
+        printf("%-11s %8ld %7ld %7.0f us %7.0f us\n", task_name(t), h.jobs,
+               h.misses, h.jobs ? h.sum_resp_ns / 1e3 / h.jobs : 0.0,
+               h.max_resp_ns / 1e3);
     }
 }
 

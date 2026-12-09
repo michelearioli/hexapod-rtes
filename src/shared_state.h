@@ -150,8 +150,10 @@ static inline double robot_leg_height(const robot_state_t *s, unsigned skip_mask
     return n ? sum / n : 0.0;
 }
 
-/* ---- Thread health: each periodic thread -> supervisor/overlay ---------
- * One mutex per task: tasks never contend with each other. */
+/* ---- Thread health: each periodic thread -> supervisor, main (atomics) --
+ * Each entry has one writer, its own thread: atomic loads and stores are
+ * enough, no lock. A lock here would be shared by threads on both cores
+ * and could make the physics wait for a preempted low-priority thread. */
 enum {
     TASK_PHYSICS = 0,
     TASK_GAIT,
@@ -163,19 +165,13 @@ enum {
 };
 
 typedef struct {
-    long cycles;          /* jobs completed */
+    long jobs;            /* jobs completed */
     long misses;          /* jobs that ended after their deadline */
-    long skipped;         /* periods skipped after an overrun */
-    long last_resp_ns;    /* response time of the last job */
     long max_resp_ns;     /* worst response time since start */
-    long max_wait_ns;     /* worst time blocked on a lock */
-    long max_latency_ns;  /* worst release latency (wake-up delay) */
+    long sum_resp_ns;     /* for the mean: sum_resp_ns / jobs */
 } task_health_t;
 
 void          health_report_job(int task, long response_ns, int missed);
-void          health_report_skipped(int task, long periods);
-void          health_report_wait(int task, long wait_ns);
-void          health_report_latency(int task, long latency_ns);
 task_health_t health_get(int task);
 const char   *task_name(int task);      /* "physics", "gait", ... */
 

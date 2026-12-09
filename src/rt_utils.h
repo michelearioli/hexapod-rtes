@@ -57,8 +57,7 @@ void rt_period_job_done(rt_period_t *p);
 
 /* Sleep until the next release (absolute time: no drift). If the next
  * release is already in the past, the missed periods are skipped instead
- * of running a burst of back-to-back jobs. On wake-up it records the
- * release latency (now - release). */
+ * of running a burst of back-to-back jobs. */
 void rt_period_wait(rt_period_t *p);
 
 /* timespec arithmetic */

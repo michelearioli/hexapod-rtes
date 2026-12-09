@@ -57,13 +57,9 @@ void *physics_thread(void *arg)
         if (a->is_hexapod)
             joint_targets_get(q);
 
-        /* 2. Critical section on mjData: as short as possible. The time
-         *    spent waiting for the lock (held by main or the estimator)
-         *    is measured: it is blocking, part of the response time. */
-        struct timespec t0, t1;
-        clock_gettime(CLOCK_MONOTONIC, &t0);
+        /* 2. Critical section on mjData: as short as possible, main and
+         *    the estimator wait for it. */
         sim_lock();
-        clock_gettime(CLOCK_MONOTONIC, &t1);
         if (do_reset && a->m->nkey > 0) {
             mj_resetDataKeyframe(a->m, a->d, 0);
             mj_forward(a->m, a->d);
@@ -79,7 +75,6 @@ void *physics_thread(void *arg)
                 a->d->ctrl[i] = q[i];
         mj_step(a->m, a->d);
         sim_unlock();
-        health_report_wait(TASK_PHYSICS, timespec_diff_ns(&t1, &t0));
 
         /* 3. Deadline bookkeeping, then sleep until the next 1 ms tick. */
         rt_period_job_done(&period);

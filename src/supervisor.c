@@ -119,12 +119,10 @@ typedef struct {
     int  active;
 } overload_detector_t;
 
-/* Deadline problems of the control loop so far: missed jobs, and
- * periods skipped after an overrun. */
+/* Deadline misses of the gait controller so far. */
 static long control_misses(void)
 {
-    task_health_t h = health_get(TASK_GAIT);
-    return h.misses + h.skipped;
+    return health_get(TASK_GAIT).misses;
 }
 
 static void overload_reset(overload_detector_t *o)
@@ -188,13 +186,9 @@ void *supervisor_thread(void *arg)
          * Otherwise right after R the old empty battery would bring the
          * robot straight back to EMERGENCY. */
         int battery_valid = !reset_pending(RESET_BATTERY);
-        /* Time blocked on the battery mutex: the priority-inversion
-         * measurement (held by the monitor, prio 10). */
-        struct timespec t0, t1;
-        clock_gettime(CLOCK_MONOTONIC, &t0);
+        /* May block while the monitor holds the battery mutex: this wait
+         * is part of the response time, the priority-inversion measure. */
         double battery    = battery_get();
-        clock_gettime(CLOCK_MONOTONIC, &t1);
-        health_report_wait(TASK_SUPERVISOR, timespec_diff_ns(&t1, &t0));
         robot_state_t rs;
         robot_state_read(&rs);
 
