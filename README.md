@@ -4,7 +4,7 @@ A six-legged robot simulated in [MuJoCo](https://mujoco.org), walking under keyb
 
 Every activity of the robot is a periodic `SCHED_FIFO` thread with its own rate and priority. The physics runs on a dedicated core at 1 kHz, tied to real time. A supervisor **detects** each fault from the sensors and the deadline counters, never from the fault flags, and reacts gradually: it slows down, stops, or sits down safely.
 
-![The hexapod in the "stand" pose](docs/img/hexapod_stand.png)
+![The hexapod walking and turning under keyboard control](docs/img/walk.gif)
 
 ## Threads
 
@@ -100,6 +100,10 @@ The overlay shows the supervisor mode with its causes, the battery level, and th
 Notes:
 - A leg broken while the robot stands still is detected only at the first step, because a leg that does not have to move shows no tracking error.
 - A seated robot leaves `SEATED` only with `R` or `T`.
+
+| Broken leg: detected, sits on five legs, stands up after `R` | CPU overload: the robot stops, the control loop misses deadlines |
+| --- | --- |
+| ![Leg 0 broken while walking](docs/img/broken_leg.gif) | ![CPU overload fault](docs/img/overload.gif) |
 
 ### Checking the threads
 
